@@ -136,6 +136,7 @@ public struct Capabilities: Decodable, Equatable, Sendable {
     public let fieldSpecs: [FieldSpec]
     public let groupOrder: [String]
     public let compositeKeys: [String]
+    public let orderSession: Bool?
     public let orderURL: String
     public let seats: [SeatSpec]
     public let seatGroups: SeatGroups
@@ -161,6 +162,7 @@ public struct Capabilities: Decodable, Equatable, Sendable {
         case fieldSpecs = "field_specs"
         case groupOrder = "group_order"
         case compositeKeys = "composite_keys"
+        case orderSession = "order_session"
         case orderURL = "order_url"
         case seats
         case seatGroups = "seat_groups"

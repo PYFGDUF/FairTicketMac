@@ -347,9 +347,9 @@ struct InspectorView: View {
                 .foregroundStyle(Theme.textSecondary(scheme))
                 .fixedSize(horizontal: false, vertical: true)
 
-            if (succeeded || outcome.safeStop), let url = model.orderURL {
+            if (succeeded || outcome.safeStop), model.orderURL != nil {
                 Button {
-                    NSWorkspace.shared.open(url)
+                    model.openOrders()
                 } label: {
                     Label("打开 12306 订单", systemImage: "arrow.up.forward.app")
                 }

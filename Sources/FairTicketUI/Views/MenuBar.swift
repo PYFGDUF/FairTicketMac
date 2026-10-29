@@ -74,8 +74,8 @@ public struct MenuBarMenu: View {
                 .disabled(!model.engineState.isReady)
         }
 
-        if let url = model.orderURL {
-            Button("打开 12306 订单") { NSWorkspace.shared.open(url) }
+        if model.orderURL != nil {
+            Button("打开 12306 订单") { model.openOrders() }
         }
 
         Button("重新获取二维码") { Task { await model.refreshLogin() } }

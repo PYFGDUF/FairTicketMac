@@ -160,7 +160,30 @@ public final class AppModel: ObservableObject {
     private static let logLimit = 3000
     private static let validationDebounce = Duration.milliseconds(250)
 
+    private var orderWindow: OrderWindowController?
     @Published private(set) var isStopping = false
+
+    public func openOrders() {
+        if let existing = orderWindow {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let controller = OrderWindowController(model: self)
+        controller.onClose = { [weak self] in self?.orderWindow = nil }
+        orderWindow = controller
+        controller.present()
+    }
+
+    func prepareOrderSession() async throws -> String {
+        guard !isRunning, capabilities?.orderSession == true else {
+            throw OrderSessionUnavailable()
+        }
+        return try await client.prepareOrderSession()
+    }
+
+    private struct OrderSessionUnavailable: Error {}
 
     var runHeadline: String {
         RunStatusPresentation.headline(phase: phase, stopping: isStopping, start: string("start_at"))
@@ -268,6 +291,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func handleEngineExit(code: Int32) {
+        orderWindow?.close()
         switch runState {
         case .running, .starting:
             finishRun(RunOutcome(event: RuntimeEvent.terminated(exitCode: Int(code))))
@@ -802,6 +826,7 @@ public final class AppModel: ObservableObject {
     /// engine.  Shared by `startTask` and the scripted demo timelines so the two
     /// cannot drift apart.
     func resetRunState() {
+        orderWindow?.close()
         isStopping = false
         currentQueryInterval = nil
         safeStopMessage = nil
@@ -900,6 +925,7 @@ public final class AppModel: ObservableObject {
         guard engineState.isReady else { return }
         do {
             try await client.resetSession()
+            orderWindow?.close()
             clearLoginState()
         } catch {
             appendSystemLog("重新扫码失败：\(error.localizedDescription)", level: .warning)

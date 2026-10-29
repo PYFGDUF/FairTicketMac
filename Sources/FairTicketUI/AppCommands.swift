@@ -109,7 +109,7 @@ public struct FileCommands: View {
         Divider()
 
         Button("打开 12306 订单") {
-            if let url = model?.orderURL { NSWorkspace.shared.open(url) }
+            model?.openOrders()
         }
         .disabled(model?.orderURL == nil)
     }

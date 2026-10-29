@@ -72,7 +72,7 @@ struct FairTicketApp: App {
         // A `Window` rather than a `WindowGroup`: the About panel is one panel, and a
         // second copy would only be a second set of numbers to keep in step.
         Window("关于 \(FairTicketProject.name)", id: FairTicketWindow.aboutID) {
-            AboutView()
+            AboutView(onOpenOrders: { model.openOrders() })
                 .ticketTextPreferences()
         }
         .windowResizability(.contentSize)

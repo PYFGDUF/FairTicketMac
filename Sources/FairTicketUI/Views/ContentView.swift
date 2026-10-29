@@ -272,9 +272,7 @@ public struct ContentView: View {
     }
 
     private func openOrderPage() {
-        if let url = model.orderURL {
-            NSWorkspace.shared.open(url)
-        }
+        model.openOrders()
     }
 }
 

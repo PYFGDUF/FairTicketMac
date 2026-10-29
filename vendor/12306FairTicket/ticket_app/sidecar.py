@@ -274,6 +274,7 @@ class Sidecar:
             "group_order": list(GROUP_ORDER),
             "composite_keys": list(COMPOSITE_KEYS),
             "order_url": ORDER_URL,
+            "order_session": True,
             "seats": seats,
             "seat_groups": {
                 "seated": [item["label"] for item in seats if item["stock_key"] not in _BERTH_STOCK_KEYS],
@@ -429,6 +430,9 @@ class Sidecar:
 
         elif command == "refresh_qr":
             self._cmd_refresh_qr(request_id)
+
+        elif command == "order_session":
+            self._cmd_order_session(request_id)
 
         elif command == "reset_session":
             self._cmd_reset_session(request_id)
@@ -592,6 +596,30 @@ class Sidecar:
             self._fail(request_id, str(exc), type(exc).__name__)
         else:
             self._ok(request_id, {"refreshing": True})
+
+    def _cmd_order_session(self, request_id: Any) -> None:
+        """Issue a short-lived web login ticket only while the runner is idle.
+
+        Never put remote payloads or exception text in diagnostics: they can
+        contain credentials. The ticket is returned only on the local RPC pipe.
+        """
+        if self._thread is not None:
+            self._fail(request_id, "任务结束后再连接订单登录", "TaskRunning")
+            return
+        try:
+            response = self._session.post(
+                "https://kyfw.12306.cn/passport/web/auth/uamtk",
+                data={"appid": "otn"}, timeout=10,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            ticket = payload.get("newapptk")
+            if str(payload.get("result_code")) != "0" or not isinstance(ticket, str) or not ticket:
+                self._fail(request_id, "登录已失效，请在订单窗口登录", "LoginRequired")
+                return
+            self._ok(request_id, {"ticket": ticket})
+        except Exception:
+            self._fail(request_id, "连接 12306 登录服务失败，请重试或使用网页登录", "OrderSessionError")
 
     def _cmd_reset_session(self, request_id: Any) -> None:
         """Drop the in-memory login so the next run must scan a fresh QR code.

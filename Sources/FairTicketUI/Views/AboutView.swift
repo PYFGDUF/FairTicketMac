@@ -111,9 +111,11 @@ public struct AboutView: View {
     @State private var copyReset: Task<Void, Never>?
 
     private let version: FairTicketVersion
+    private let onOpenOrders: (() -> Void)?
 
-    public init(version: FairTicketVersion = .current()) {
+    public init(version: FairTicketVersion = .current(), onOpenOrders: (() -> Void)? = nil) {
         self.version = version
+        self.onOpenOrders = onOpenOrders
     }
 
     public var body: some View {
@@ -198,7 +200,7 @@ public struct AboutView: View {
     private var links: some View {
         VStack(spacing: 0) {
             linkRow(title: "待支付订单页", value: FairTicketProject.orderHost) {
-                NSWorkspace.shared.open(FairTicketProject.orderURL)
+                if let onOpenOrders { onOpenOrders() } else { NSWorkspace.shared.open(FairTicketProject.orderURL) }
             }
         }
     }

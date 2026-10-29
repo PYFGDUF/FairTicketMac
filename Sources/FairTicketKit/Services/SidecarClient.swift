@@ -477,6 +477,12 @@ public final class SidecarClient {
         return try reply.decode(Payload.self).stopping
     }
 
+    /// A transient credential; deliberately excluded from logs and settings.
+    public func prepareOrderSession() async throws -> String {
+        struct Payload: Decodable { let ticket: String }
+        return try await send("order_session", timeout: 15).decode(Payload.self).ticket
+    }
+
     /// Forget the in-memory login so the next run must scan a fresh QR code.
     public func resetSession() async throws {
         try await send("reset_session")
