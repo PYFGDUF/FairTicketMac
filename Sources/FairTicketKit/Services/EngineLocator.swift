@@ -122,6 +122,7 @@ public enum EngineLocator {
         var directory = bundleURL
         for _ in 0..<5 {
             directory = directory.deletingLastPathComponent()
+            candidates.append(directory.appendingPathComponent("vendor/12306FairTicket"))
             candidates.append(directory.appendingPathComponent("12306FairTicket"))
             candidates.append(directory)
         }

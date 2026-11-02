@@ -41,7 +41,8 @@ public func renderShot(
     settings: Bool = false,
     draft: Bool = false,
     manager: Bool = false,
-    dismissed: Bool = false
+    dismissed: Bool = false,
+    accounts: Bool = false
 ) -> String {
     // The renderer builds views outside the app's own launch path, so the bundled faces
     // have to be registered here too — otherwise every capture would silently come back
@@ -51,6 +52,33 @@ public func renderShot(
     let scheme: ColorScheme = appearance.lowercased() == "light" ? .light : .dark
     guard let sizePreference = TicketTextSize(rawValue: textSize) else {
         return "error: 未知字号，可选 small、medium、large"
+    }
+
+    if accounts {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = AccountCoordinator(directory: directory, acquireLock: false)
+        coordinator.addAccount()
+        guard let first = coordinator.accounts.first, let last = coordinator.accounts.last else {
+            return "error: 多账号预览初始化失败"
+        }
+        coordinator.rename(first, to: "个人账号")
+        coordinator.rename(last, to: "家人账号")
+        first.model.loadSnapshot(scenario: .running, engineReady: true)
+        last.model.loadSnapshot(scenario: .login, engineReady: true)
+        first.ui.selectedSection = .cart
+        last.ui.selectedSection = .cart
+        first.ui.adaptInspectorToWindowWidth(width)
+        last.ui.adaptInspectorToWindowWidth(width)
+        coordinator.select(first)
+        let content = AccountsRootView(coordinator: coordinator)
+            .environment(\.ticketTextSize, sizePreference)
+            .environment(\.colorScheme, scheme)
+            .frame(width: width, height: height)
+        guard let image = rasterize(content, size: CGSize(width: width, height: height), dark: scheme == .dark) else {
+            return "error: 多账号预览渲染失败"
+        }
+        return write(image, to: out)
     }
 
     if settings {

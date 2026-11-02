@@ -104,6 +104,7 @@ from ticket_app.gui.validation import (
 from ticket_app.passengers import TICKET_TYPE_CODES
 from ticket_app.preferences import CHOOSABLE_SEAT_TYPES, SEAT_LAYOUT_LETTERS
 from ticket_app.runner import TicketRunner
+from ticket_app.account_coordination import AccountCoordinator, CoordinatedSession, HELD
 from ticket_app.runtime import CancellationToken
 
 PROTOCOL_VERSION = 2
@@ -230,7 +231,10 @@ class Sidecar:
         #: ``persist_session=False``, so the login cookies exist only in memory --
         #: reusing this object is what lets a second run in the same app session
         #: report "已登录，无需重新扫码" instead of demanding a new scan.
-        self._session = requests.Session()
+        directory = os.environ.get("FAIRTICKET_COORDINATOR_DIR")
+        account = os.environ.get("FAIRTICKET_ACCOUNT_ID")
+        self._coordination = AccountCoordinator(Path(directory), account) if directory and account else None
+        self._session = CoordinatedSession(self._coordination) if self._coordination else requests.Session()
         self._pipeline = AsyncLogPipeline(gui_batch_sink=self._on_log_batch)
         self._token: Optional[CancellationToken] = None
         self._thread: Optional[threading.Thread] = None
@@ -275,6 +279,8 @@ class Sidecar:
             "composite_keys": list(COMPOSITE_KEYS),
             "order_url": ORDER_URL,
             "order_session": True,
+            "multi_account": self._coordination is not None,
+            "coordination_state": self._coordination.status() if self._coordination else "safe",
             "seats": seats,
             "seat_groups": {
                 "seated": [item["label"] for item in seats if item["stock_key"] not in _BERTH_STOCK_KEYS],
@@ -420,6 +426,20 @@ class Sidecar:
         elif command == "save_settings":
             self._cmd_save_settings(request_id, frame.get("path"), settings)
 
+        elif command == "prepare_login":
+            self._cmd_prepare_login(request_id)
+
+        elif command == "acknowledge_orders":
+            if self._thread is not None:
+                self._fail(request_id, "请先结束当前任务再确认订单核对", "BusyError")
+            else:
+                try:
+                    if self._coordination:
+                        self._coordination.acknowledge()
+                    self._ok(request_id, {})
+                except Exception as exc:
+                    self._fail(request_id, str(exc), type(exc).__name__)
+
         elif command == "start":
             self._cmd_start(request_id, settings)
 
@@ -514,7 +534,15 @@ class Sidecar:
 
         def worker() -> None:
             try:
-                stations = refresh_station_cache(timeout_seconds=10.0)
+                if self._coordination:
+                    def fetch(url, timeout):
+                        with CoordinatedSession(self._coordination) as session:
+                            response = session.get(url, timeout=timeout)
+                            response.raise_for_status()
+                            return response.text
+                    stations = refresh_station_cache(timeout_seconds=10.0, fetcher=fetch)
+                else:
+                    stations = refresh_station_cache(timeout_seconds=10.0)
             except Exception as exc:
                 self._fail(request_id, str(exc), type(exc).__name__)
                 return
@@ -547,6 +575,16 @@ class Sidecar:
             self._fail(request_id, str(exc), type(exc).__name__)
         else:
             self._ok(request_id, {})
+
+    def _cmd_prepare_login(self, request_id: Any) -> None:
+        if self._thread is not None:
+            self._fail(request_id, "请先结束当前任务", "BusyError")
+            return
+        self._token = CancellationToken()
+        self._thread = threading.Thread(target=self._engine_thread,
+                                        args=({}, True), name="fairticket-login", daemon=True)
+        self._thread.start()
+        self._ok(request_id, {"started": True})
 
     def _cmd_start(self, request_id: Any, settings: Any) -> None:
         if self._thread is not None:
@@ -635,6 +673,7 @@ class Sidecar:
             return
         try:
             self._session.cookies.clear()
+            self._session.account_identity = ""
         except Exception as exc:
             self._fail(request_id, str(exc), type(exc).__name__)
         else:
@@ -647,14 +686,27 @@ class Sidecar:
 
     # ---------------------------------------------------------------- engine
 
-    def _engine_thread(self, settings: Mapping[str, Any]) -> None:
+    def _engine_thread(self, settings: Mapping[str, Any], login_only: bool = False) -> None:
         token = self._token
         exit_code = 1
         exit_message = "任务已结束"
         error_type = ""
         safe_stop = False
+        coordination = getattr(self, "_coordination", None)
+        coordinated_run = False
+        disposition = "safe"
 
         try:
+            if coordination:
+                coordination.begin()
+                coordinated_run = True
+                self._session.cancel_token = token
+            if login_only:
+                from datetime import date
+                settings = dict(DEFAULT_VALUES, train_date=date.today().isoformat(),
+                                auto_submit=False, start_at="", stop_at="",
+                                cart_items=[{"from_station": "北京西", "to_station": "郑州东",
+                                             "train_scope": "all", "train_code": "", "seat_type": "二等座"}])
             cfg = build_app_config(settings)
             level = getattr(logging, str(cfg.log_level).upper(), logging.INFO)
             try:
@@ -668,7 +720,9 @@ class Sidecar:
                 session=self._session,
             )
             self._runner = runner
-            exit_code = int(runner.run())
+            if coordination:
+                runner.coordination = coordination
+            exit_code = int(runner.prepare_login() if login_only else runner.run())
             exit_message = {
                 0: "任务已完成",
                 130: "任务已停止",
@@ -697,11 +751,20 @@ class Sidecar:
             exit_message = str(exc)
 
         finally:
+            if coordination:
+                try:
+                    disposition = coordination.finish() if coordinated_run else coordination.status()
+                except Exception:
+                    disposition = "unknown"
+                if disposition in HELD and disposition != "success":
+                    safe_stop = True
             try:
                 self._pipeline.flush()
             except Exception:
                 pass
             cancelled = bool(token is not None and token.is_cancelled)
+            if coordination:
+                self._session.cancel_token = None
             self._token = None
             self._thread = None
             self._runner = None
@@ -711,6 +774,8 @@ class Sidecar:
                 message=exit_message,
                 data={
                     "exit_code": exit_code,
+                    "operation": "login" if login_only else "task",
+                    "order_disposition": disposition,
                     "safe_stop": safe_stop,
                     "exception_type": error_type,
                     "cancelled": cancelled,

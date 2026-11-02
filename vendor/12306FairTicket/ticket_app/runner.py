@@ -80,6 +80,7 @@ class TicketRunner:
         self.stations = StationStore(self.client.session, cfg)
         self._ambiguous_berth_warnings: set[tuple[str, str]] = set()
         self._order_state = "safe"
+        self.coordination = None
 
     @property
     def order_state(self) -> str:
@@ -95,6 +96,20 @@ class TicketRunner:
         # of an actual order. Unknown confirmations also block new attempts.
         if self.order_state != "success":
             self._order_state = state
+            if getattr(self, "coordination", None) is not None:
+                self.coordination.disposition(state)
+                emit_event(self.event_sink, "order_disposition", state=state)
+
+    def prepare_login(self) -> int:
+        self._phase("login", "请扫码确认此账号")
+        self.client.ensure_login()
+        if getattr(self, "coordination", None) is not None:
+            self.coordination.claim(getattr(self.client.session, "account_identity", ""), [])
+        return 0
+
+    def _claim_passengers(self, selected: List[Dict[str, Any]]) -> None:
+        if getattr(self, "coordination", None) is not None:
+            self.coordination.claim(getattr(self.client.session, "account_identity", ""), selected)
 
     def run(self) -> int:
         try:
@@ -132,6 +147,8 @@ class TicketRunner:
             self.cancel_token = _DeadlineToken(self.cancel_token, self._remaining_until_stop)
             self.client.cancel_token = self.cancel_token
         self._safe_checkpoint()
+        if getattr(self, "coordination", None) is not None:
+            self.client.session.cancel_token = self.cancel_token
         self._phase("clock", "正在同步 12306 服务器时间")
         self.clock.sync(self.cancel_token, self.event_sink)
         self._safe_checkpoint()
@@ -144,6 +161,7 @@ class TicketRunner:
         self.cancel_token.checkpoint()
         self._last_login_check_monotonic = time.monotonic()
         selected_passengers = self._select_passengers() if self.cfg.auto_submit else []
+        self._claim_passengers(selected_passengers)
         self._prepared_passengers = self._prepare_passengers_by_seat_code(selected_passengers) if self.cfg.auto_submit else {}
         target_start = self._resolve_target_start()
         self._wait_for_query_start(target_start)
@@ -409,6 +427,7 @@ class TicketRunner:
         # QR login can switch accounts: never retain the previous account's
         # passenger credentials or already generated submission strings.
         selected = self._select_passengers() if self.cfg.auto_submit else []
+        self._claim_passengers(selected)
         self._prepared_passengers = self._prepare_passengers_by_seat_code(selected) if self.cfg.auto_submit else {}
         self._login_required = False
         # A replacement QR login can consume the entire remaining countdown;
@@ -581,6 +600,23 @@ class TicketRunner:
                 "seat_type": _resolve_submit_seat_code(seat_label, ticket), "stock": stock}
 
     def _book_ticket(self, candidate: Dict[str, Any], prepared_passengers: Dict[str, PreparedPassengerSet]) -> bool:
+        if getattr(self, "coordination", None) is None:
+            return self._book_ticket_inner(candidate, prepared_passengers)
+        self.cancel_token.checkpoint()
+        # Persist the uncertain boundary before the first order-related request.
+        self.coordination.disposition("submitting")
+        emit_event(self.event_sink, "order_disposition", state="submitting")
+        try:
+            result = self._book_ticket_inner(candidate, prepared_passengers)
+        except BaseException:
+            state = self.order_state if self.order_state == "success" else "unknown"
+            self.coordination.disposition(state)
+            emit_event(self.event_sink, "order_disposition", state=state)
+            raise
+        self.coordination.disposition(self.order_state)
+        return result
+
+    def _book_ticket_inner(self, candidate: Dict[str, Any], prepared_passengers: Dict[str, PreparedPassengerSet]) -> bool:
         if not self.safe_to_restart:
             raise AppError("已有已提交或待核对的订单，不能重复下单；请到 12306 官方订单页核对")
         self._safe_checkpoint()

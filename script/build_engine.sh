@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REPO="${FAIRTICKET_REPO:-$(cd "$ROOT/.." && pwd)/12306FairTicket}"
+REPO="${FAIRTICKET_REPO:-$ROOT/vendor/12306FairTicket}"
 OUT="$ROOT/build/engine"
 VENV="$ROOT/build/engine-venv"
 PYPI="${FAIRTICKET_PYPI:-https://pypi.tuna.tsinghua.edu.cn/simple}"

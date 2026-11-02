@@ -1,0 +1,15 @@
+{
+  "probe": "existing-sidecar-isolation",
+  "checks": {
+    "two_live_sidecar_processes": true,
+    "independent_runtime_and_log_paths": true,
+    "same_basename_settings_isolated": true,
+    "a_reset_and_shutdown_preserve_b_control_channel": true,
+    "real_session_objects_and_synthetic_cookie_reset_isolated": true,
+    "network_guard_loaded_in_all_three_children": true,
+    "zero_socket_connection_attempts": true
+  },
+  "protocol": 2,
+  "python": "3.12.14",
+  "scope": "offline control plane and synthetic in-memory cookies"
+}

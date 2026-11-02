@@ -24,7 +24,7 @@ while index < arguments.count {
     }
     let name = String(argument.dropFirst(2))
     // Value-less flags, so `--expand` does not swallow the next flag.
-    if ["no-log", "log-strip", "expand", "offline", "probe", "confirm", "about", "calendar", "settings", "draft", "manager", "dismissed"].contains(name) {
+    if ["no-log", "log-strip", "expand", "offline", "probe", "confirm", "about", "calendar", "settings", "draft", "manager", "dismissed", "accounts"].contains(name) {
         flags.insert(name)
         index += 1
         continue
@@ -79,7 +79,8 @@ Task { @MainActor in
         settings: flags.contains("settings"),
         draft: flags.contains("draft"),
         manager: flags.contains("manager"),
-        dismissed: flags.contains("dismissed")
+        dismissed: flags.contains("dismissed"),
+        accounts: flags.contains("accounts")
     )
 
     if result.hasPrefix("error") {

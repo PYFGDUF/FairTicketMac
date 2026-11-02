@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import FairTicketKit
 import FairTicketUI
 
@@ -24,15 +25,14 @@ struct FairTicketApp: App {
     /// Owned by the App, not by `ContentView`, because the menu bar drives the same
     /// engine: a second model would mean a second child process, a second login and
     /// two countdowns that disagree.
-    @StateObject private var model = AppModel()
-    @StateObject private var ui = UIState()
+    @StateObject private var accounts = AccountCoordinator()
+    @NSApplicationDelegateAdaptor(FairTicketAppDelegate.self) private var delegate
 
     var body: some Scene {
         WindowGroup(id: FairTicketWindow.mainID) {
-            ContentView()
+            AccountsRootView(coordinator: accounts)
                 .ticketTextPreferences()
-                .environmentObject(model)
-                .environmentObject(ui)
+                .onAppear { delegate.accounts = accounts }
                 .frame(
                     minWidth: FairTicketWindow.minimumSize.width,
                     minHeight: FairTicketWindow.minimumSize.height
@@ -72,7 +72,7 @@ struct FairTicketApp: App {
         // A `Window` rather than a `WindowGroup`: the About panel is one panel, and a
         // second copy would only be a second set of numbers to keep in step.
         Window("关于 \(FairTicketProject.name)", id: FairTicketWindow.aboutID) {
-            AboutView(onOpenOrders: { model.openOrders() })
+            AboutView(onOpenOrders: { accounts.selectedAccount?.model.openOrders() })
                 .ticketTextPreferences()
         }
         .windowResizability(.contentSize)
@@ -90,13 +90,28 @@ struct FairTicketApp: App {
         // this exists here, so it carries the time and the two controls worth
         // reaching when the window is behind something else.
         MenuBarExtra {
-            MenuBarMenu()
+            AccountsMenuBar(coordinator: accounts)
                 .ticketTextPreferences()
-                .environmentObject(model)
-                .environmentObject(ui)
         } label: {
-            MenuBarLabel(model: model)
+            Label(accounts.runningCount > 0 ? "\(accounts.runningCount) 个账号运行中" : "FairTicket", systemImage: "tram.fill")
                 .ticketTextPreferences()
         }
+    }
+}
+
+@MainActor
+final class FairTicketAppDelegate: NSObject, NSApplicationDelegate {
+    var accounts: AccountCoordinator?
+    private var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let accounts else { return .terminateNow }
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        Task {
+            await accounts.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }

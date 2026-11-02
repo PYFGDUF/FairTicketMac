@@ -477,6 +477,14 @@ public final class SidecarClient {
         return try reply.decode(Payload.self).stopping
     }
 
+    public func prepareLogin() async throws -> StartResult {
+        try await send("prepare_login").decode(StartResult.self)
+    }
+
+    public func acknowledgeOrders() async throws {
+        _ = try await send("acknowledge_orders")
+    }
+
     /// A transient credential; deliberately excluded from logs and settings.
     public func prepareOrderSession() async throws -> String {
         struct Payload: Decodable { let ticket: String }

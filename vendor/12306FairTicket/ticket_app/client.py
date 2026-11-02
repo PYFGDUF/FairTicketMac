@@ -145,6 +145,13 @@ class RailwayClient:
         session_valid = self.check_session() if check_first else False
         self.cancel_token.checkpoint()
         if session_valid:
+            if getattr(self.session, "coordinator", None) is not None:
+                if not getattr(self.session, "account_identity", ""):
+                    ok, _ = self._complete_login()
+                    if not ok:
+                        raise AppError("请重新扫码确认账号身份")
+                emit_event(self.event_sink, "account_identity", "账号身份已确认",
+                           label=self.session.account_identity)
             logging.info("当前登录会话仍然有效")
             emit_event(
                 self.event_sink,
@@ -338,7 +345,10 @@ class RailwayClient:
         )
         payload = response.json()
         if str(payload.get("result_code")) == "0":
-            return True, str(payload.get("username") or "Success")
+            identity = str(payload.get("username") or "").strip()
+            self.session.account_identity = identity
+            emit_event(self.event_sink, "account_identity", "账号身份已确认", label=identity)
+            return True, identity or "Success"
         return False, str(payload.get("result_message") or payload)
 
     def query_tickets_result(

@@ -147,7 +147,18 @@ public final class AppModel: ObservableObject {
     /// rather than a live engine, so the interface can label itself honestly.
     private(set) var isPreviewSnapshot = false
 
-    private let client = SidecarClient()
+    private let client: SidecarClient
+    private let restoredSettings: [String: JSONValue]?
+    private let managedAccount: Bool
+    private var isShuttingDown = false
+    @Published var accountName: String
+    @Published private(set) var accountIdentity = ""
+    @Published private(set) var isPreparingLogin = false
+    @Published private(set) var orderDisposition = "safe"
+
+    var needsOrderReview: Bool {
+        ["submitting", "confirm_sent", "queued", "unknown", "success"].contains(orderDisposition)
+    }
     private var eventTask: Task<Void, Never>?
     private var logTask: Task<Void, Never>?
     private var tickerTask: Task<Void, Never>?
@@ -189,12 +200,57 @@ public final class AppModel: ObservableObject {
         RunStatusPresentation.headline(phase: phase, stopping: isStopping, start: string("start_at"))
     }
 
-    public init() {}
+    public init(client: SidecarClient = SidecarClient(), savedSettings: [String: JSONValue]? = nil,
+                accountName: String = "", managedAccount: Bool = false) {
+        self.client = client
+        self.restoredSettings = savedSettings
+        self.accountName = accountName
+        self.managedAccount = managedAccount
+        if let savedSettings { settings = savedSettings }
+    }
+
+    func prepareLogin() async {
+        guard engineState.isReady, !isRunning, !needsOrderReview else { return }
+        resetRunState()
+        isPreparingLogin = true
+        do {
+            let result = try await client.prepareLogin()
+            if !result.started { isPreparingLogin = false; runState = .idle }
+        } catch {
+            isPreparingLogin = false
+            runState = .idle
+            startBlockedMessage = error.localizedDescription
+        }
+    }
+
+    func acknowledgeOrders() async {
+        guard !isRunning else { return }
+        do {
+            try await client.acknowledgeOrders()
+            orderDisposition = "safe"
+        } catch {
+            startBlockedMessage = error.localizedDescription
+        }
+    }
+
+    public func shutdown() async {
+        isShuttingDown = true
+        client.onTermination = nil
+        await client.shutdown()
+        engineState = .idle
+        runState = .idle
+        isPreparingLogin = false
+        eventTask?.cancel()
+        logTask?.cancel()
+        tickerTask?.cancel()
+        validationTask?.cancel()
+        orderWindow?.close()
+    }
 
     // MARK: - Connecting
 
     func connect() async {
-        guard engineState == .idle || isFailed else { return }
+        guard !isShuttingDown, engineState == .idle || isFailed else { return }
         engineState = .connecting
 
         let events = client.events()
@@ -211,7 +267,14 @@ public final class AppModel: ObservableObject {
             case .developmentCheckout: "开发检出（使用本地 Python）"
             }
             let capabilities = try await client.launch(spec: spec)
+            guard !isShuttingDown else { return }
+            if managedAccount && capabilities.multiAccount != true {
+                await client.shutdown()
+                engineState = .failed("请更新内置引擎后使用多账号功能")
+                return
+            }
             self.capabilities = capabilities
+            if let state = capabilities.coordinationState { orderDisposition = state }
             // The window opens on the backend's declared initial state, which is
             // deliberately not `defaults`: it clears the seat selection and the
             // train restriction so an empty train list is a valid draft.
@@ -223,7 +286,8 @@ public final class AppModel: ObservableObject {
             // has the new engine check it.
             let resumingDraft = seededDraft
             if !seededDraft {
-                settings = capabilities.initialState
+                let restored = (restoredSettings ?? [:]).filter { capabilities.editableKeys.contains($0.key) }
+                settings = capabilities.initialState.merging(restored) { _, saved in saved }
                 normalizeJourneyDate()
                 seededDraft = true
             }
@@ -234,7 +298,7 @@ public final class AppModel: ObservableObject {
             await loadStations()
             await startDemoScenarioIfRequested()
         } catch {
-            engineState = .failed(error.localizedDescription)
+            if !isShuttingDown { engineState = .failed(error.localizedDescription) }
         }
     }
 
@@ -290,8 +354,13 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func handleEngineExit(code: Int32) {
+    func handleEngineExit(code: Int32) {
+        guard !isShuttingDown else { return }
         orderWindow?.close()
+        isPreparingLogin = false
+        if managedAccount && needsOrderReview && orderDisposition != "success" {
+            orderDisposition = "unknown"
+        }
         switch runState {
         case .running, .starting:
             finishRun(RunOutcome(event: RuntimeEvent.terminated(exitCode: Int(code))))
@@ -310,6 +379,15 @@ public final class AppModel: ObservableObject {
     /// Internal rather than private so the test suite can replay frame sequences:
     /// `swift test` asserts on state instead of comparing screenshots.
     func apply(_ event: RuntimeEvent) {
+        guard !isShuttingDown else { return }
+        if event.rawKind == "account_identity" {
+            accountIdentity = event.data["label"]?.stringValue ?? ""
+            return
+        }
+        if event.rawKind == "order_disposition" {
+            orderDisposition = event.data["state"]?.stringValue ?? "unknown"
+            return
+        }
         switch event.kind {
         case .phase:
             if let phase = event.phase {
@@ -424,6 +502,17 @@ public final class AppModel: ObservableObject {
             }
 
         case .exit:
+            if let disposition = event.data["order_disposition"]?.stringValue { orderDisposition = disposition }
+            if event.data["operation"]?.stringValue == "login" {
+                isPreparingLogin = false
+                isStopping = false
+                runStartedAt = nil
+                runState = .idle
+                phase = nil
+                phaseMessage = event.exitCode == 0 ? "账号已登录" : event.message
+                if event.exitCode != 0 { startBlockedMessage = event.message }
+                return
+            }
             let outcome = RunOutcome(event: event)
             finishRun(outcome)
             if outcome.safeStop { safeStopMessage = event.message }
@@ -762,6 +851,10 @@ public final class AppModel: ObservableObject {
 
     func startTask() async {
         guard engineState.isReady, !isRunning else { return }
+        guard !needsOrderReview else {
+            startBlockedMessage = "请先在 12306 核对订单，再确认解除占用"
+            return
+        }
         resetRunState()
 
         do {
@@ -925,6 +1018,7 @@ public final class AppModel: ObservableObject {
         guard engineState.isReady else { return }
         do {
             try await client.resetSession()
+            accountIdentity = ""
             orderWindow?.close()
             clearLoginState()
         } catch {

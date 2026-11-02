@@ -56,7 +56,7 @@ final class OrderWindowController: NSWindowController, NSWindowDelegate, Observa
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         returnWindow = previousWindow
-        window.title = "12306 待支付订单"
+        window.title = model.accountName.isEmpty ? "12306 待支付订单" : "\(model.accountName) · 12306 订单"
         window.minSize = NSSize(width: 800, height: 580)
         window.isReleasedWhenClosed = false
         window.delegate = self
