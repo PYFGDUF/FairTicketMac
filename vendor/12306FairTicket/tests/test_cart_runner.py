@@ -129,6 +129,20 @@ def test_overlapping_any_train_entry_deduplicates_actual_seat_not_submit_code(mo
     assert len(session.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("train_code", "expected_submit_code"),
+    [("X1", "O"), ("T1", "O"), ("K1", "O"), ("N1", "1"), ("V1150", "1"), ("Z99", "1")],
+)
+def test_standing_candidate_submit_code_across_reformed_prefixes(monkeypatch, train_code, expected_submit_code):
+    runner, _session, _clock, _events = runner_for(
+        monkeypatch, [item(train_code, "无座")], {PAIR_A: [row(train_code, stocks={"wz": "有"})]}
+    )
+    result = list(runner._round_candidates(None))
+    assert len(result) == 1
+    assert result[0]["train_code"] == train_code
+    assert result[0]["seat_type"] == expected_submit_code
+
+
 def test_same_actual_train_on_different_intervals_remains_two_candidates(monkeypatch):
     runner, _session, _clock, _events = runner_for(monkeypatch,
         [item("G1"), item("G1", pair="B")],

@@ -142,6 +142,22 @@ struct FormRuleTests {
         #expect(entries.map(\.trainCode) == ["G79", "G95", "G79", "G95"], "车次应统一为大写")
     }
 
+    @Test("2026 改革新车次草稿可正常拆分为大写条目")
+    func draftSupportsReformedTrainCodes() {
+        let model = AppModel.preview()
+        model.setCart([])
+        model.cartDraft.fromStation = "北京西"
+        model.cartDraft.toStation = "郑州东"
+        model.cartDraft.trainScope = CartItem.scopeSpecific
+        model.cartDraft.trainCode = "x1, t1, k1, n1, v1150, z99, y1, 1461"
+        model.cartDraft.seatTypes = ["无座"]
+
+        let entries = model.cartDraftEntries()
+
+        #expect(entries.map(\.trainCode) == ["X1", "T1", "K1", "N1", "V1150", "Z99", "Y1", "1461"])
+        #expect(entries.allSatisfy { $0.seatType == "无座" && $0.trainScope == CartItem.scopeSpecific })
+    }
+
     @Test("不限车次的项目不带车次")
     func anUnlimitedEntryCarriesNoTrainCode() {
         let model = AppModel.preview()
