@@ -103,8 +103,10 @@ from ticket_app.gui.validation import (
 )
 from ticket_app.passengers import TICKET_TYPE_CODES
 from ticket_app.preferences import CHOOSABLE_SEAT_TYPES, SEAT_LAYOUT_LETTERS
+from ticket_app.client import RailwayClient
 from ticket_app.runner import TicketRunner
 from ticket_app.account_coordination import AccountCoordinator, CoordinatedSession, HELD
+from ticket_app.session_experiment import SessionExperiment, ExperimentSession, recover_latest
 from ticket_app.runtime import CancellationToken
 
 PROTOCOL_VERSION = 2
@@ -234,6 +236,17 @@ class Sidecar:
         directory = os.environ.get("FAIRTICKET_COORDINATOR_DIR")
         account = os.environ.get("FAIRTICKET_ACCOUNT_ID")
         self._coordination = AccountCoordinator(Path(directory), account) if directory and account else None
+        self._experiment_enabled = os.environ.get("FAIRTICKET_SESSION_EXPERIMENT") == "1" and self._coordination is not None
+        self._experiment = None
+        self._experiment_root = LOCAL_DATA_DIR / "experiments" / "login-retention"
+        self._experiment_snapshot = recover_latest(self._experiment_root) if self._experiment_enabled else None
+        self._session_lock = threading.RLock()
+        self._maintenance_stop = threading.Event()
+        self._maintenance_token = CancellationToken()
+        self._maintenance_thread = None
+        self._session_authenticated = False
+        self._next_session_check = float("inf")
+        self._last_cfg = None
         self._session = CoordinatedSession(self._coordination) if self._coordination else requests.Session()
         self._pipeline = AsyncLogPipeline(gui_batch_sink=self._on_log_batch)
         self._token: Optional[CancellationToken] = None
@@ -278,6 +291,7 @@ class Sidecar:
             "group_order": list(GROUP_ORDER),
             "composite_keys": list(COMPOSITE_KEYS),
             "order_url": ORDER_URL,
+            "session_experiment": self._experiment_enabled,
             "order_session": True,
             "multi_account": self._coordination is not None,
             "coordination_state": self._coordination.status() if self._coordination else "safe",
@@ -345,6 +359,12 @@ class Sidecar:
         """Callable ``EventSink`` handed to :class:`TicketRunner`."""
 
         data = dict(getattr(event, "data", {}) or {})
+        kind = getattr(event, "kind", "")
+        if (kind == "qr_status" and data.get("status") in {"confirmed", "logged_in"}) or (kind == "session_checked" and data.get("state") == "valid"):
+            self._session_authenticated = True
+            self._next_session_check = time.monotonic() + 1200
+        elif kind == "session_checked" and data.get("state") == "expired":
+            self._session_authenticated = False
         timestamp = getattr(event, "timestamp", None)
         self._writer.send(
             type="event",
@@ -366,6 +386,9 @@ class Sidecar:
 
     def serve(self) -> int:
         self.prepare_logging()
+        self._maintenance_thread = threading.Thread(target=self._session_maintenance_loop, daemon=True,
+                                                    name="fairticket-session-maintenance")
+        self._maintenance_thread.start()
         self._writer.send(type="hello", **self.capabilities())
         stream = sys.stdin.buffer
         try:
@@ -395,6 +418,30 @@ class Sidecar:
         request_id = frame.get("id")
         command = str(frame.get("cmd") or frame.get("command") or "").strip()
         settings = frame.get("settings")
+
+        experiment_active = getattr(self, "_experiment", None) is not None and self._experiment.active
+        if experiment_active and command in {"start", "prepare_login", "reset_session", "order_session", "refresh_qr", "acknowledge_orders", "update_stations"}:
+            self._fail(request_id, "登录态实验正在使用此账号，请先停止实验", "BusyError")
+            return True
+
+        if command.startswith("session_experiment_"):
+            if not getattr(self, "_experiment_enabled", False):
+                self._fail(request_id, "请使用专用实验构建", "UnsupportedCapability")
+            elif command == "session_experiment_status":
+                self._ok(request_id, self._experiment_snapshot or {"state": "idle", "probe_count": 0, "elapsed_seconds": 0})
+            elif command == "session_experiment_stop":
+                reason = frame.get("reason", "manual_stop")
+                if reason not in {"manual_stop", "system_sleep", "app_shutdown"}:
+                    reason = "manual_stop"
+                if experiment_active:
+                    self._experiment.stop_reason = reason
+                    self.stop()
+                self._ok(request_id, {})
+            elif command == "session_experiment_start":
+                self._cmd_session_experiment(request_id)
+            else:
+                self._fail(request_id, "未知实验指令", "ProtocolError")
+            return True
 
         if command in ("capabilities", "hello"):
             self._ok(request_id, self.capabilities())
@@ -452,10 +499,10 @@ class Sidecar:
             self._cmd_refresh_qr(request_id)
 
         elif command == "order_session":
-            self._cmd_order_session(request_id)
+            self._session_command(self._cmd_order_session, request_id)
 
         elif command == "reset_session":
-            self._cmd_reset_session(request_id)
+            self._session_command(self._cmd_reset_session, request_id)
 
         elif command == "shutdown":
             self._ok(request_id, {})
@@ -576,6 +623,79 @@ class Sidecar:
         else:
             self._ok(request_id, {})
 
+    def _emit_experiment(self, summary):
+        self._experiment_snapshot = summary
+        self._writer.send(type="event", kind="session_experiment", data=summary,
+                          message="登录态实验状态已更新", timestamp=time.time())
+
+    def _cmd_session_experiment(self, request_id):
+        if self._thread is not None or self._coordination.status() != "safe":
+            self._fail(request_id, "请先结束账号任务并处理订单占用", "BusyError")
+            return
+        try:
+            self._experiment = SessionExperiment(self._experiment_root, self._emit_experiment)
+        except Exception:
+            self._fail(request_id, "实验记录目录创建失败", "ExperimentStorageError")
+            return
+        self._token = CancellationToken()
+        self._thread = threading.Thread(target=self._session_experiment_worker, daemon=True,
+                                        name="fairticket-session-experiment")
+        self._thread.start()
+        self._ok(request_id, {"started": True})
+
+    def _session_experiment_worker(self):
+        from datetime import date
+        experiment, token = self._experiment, self._token
+        claimed = False
+        with self._session_lock:
+            try:
+                self._coordination.begin()
+                claimed = True
+                self._session_authenticated = False
+                self._session.close()
+                self._session = ExperimentSession(self._coordination)
+                self._session.cancel_token = token
+                settings = dict(DEFAULT_VALUES, train_date=date.today().isoformat(), auto_submit=False,
+                                start_at="", stop_at="", cart_items=[{
+                                    "from_station": "北京西", "to_station": "郑州东", "train_scope": "all",
+                                    "train_code": "", "seat_type": "二等座"}])
+                self._last_cfg = build_app_config(settings)
+                client = RailwayClient(self._last_cfg, session=self._session,
+                                       event_sink=self._relay, cancel_token=token)
+                client.ensure_login(check_first=False)
+                token.checkpoint()
+                experiment.authenticated()
+                self._coordination.claim(self._session.account_identity, [])
+                self._session.observing = True
+                def check(probe_token):
+                    self._session.http_status = None
+                    self._session.wire_started_at = None
+                    self._session.cancel_token = probe_token
+                    client.cancel_token = probe_token
+                    return client.check_session(allow_redirects=False, strict=True)
+                experiment.observe(check, token, metadata=lambda: {
+                    "http_status": self._session.http_status,
+                    "network_sent_at": self._session.wire_started_at})
+            except Exception:
+                if experiment.active:
+                    try:
+                        experiment.finish("interrupted", experiment.stop_reason if token.is_cancelled else "engine_or_login_error")
+                    except Exception:
+                        experiment.summary.update(state="interrupted", reason="report_storage_failed")
+            finally:
+                self._session.observing = False
+                self._session.cancel_token = None
+                self._next_session_check = time.monotonic() + 1200
+                try:
+                    if claimed:
+                        self._coordination.finish()
+                except Exception:
+                    logging.warning("实验协调记录清理失败，请重新连接账号")
+                finally:
+                    self._token = None
+                    self._thread = None
+                    self._emit_experiment(dict(experiment.summary))
+
     def _cmd_prepare_login(self, request_id: Any) -> None:
         if self._thread is not None:
             self._fail(request_id, "请先结束当前任务", "BusyError")
@@ -674,6 +794,8 @@ class Sidecar:
         try:
             self._session.cookies.clear()
             self._session.account_identity = ""
+            self._session_authenticated = False
+            self._next_session_check = float("inf")
         except Exception as exc:
             self._fail(request_id, str(exc), type(exc).__name__)
         else:
@@ -686,7 +808,53 @@ class Sidecar:
 
     # ---------------------------------------------------------------- engine
 
+    def _session_command(self, command, request_id):
+        if not hasattr(self, "_session_lock"):
+            self._session_lock = threading.RLock()
+        if not self._session_lock.acquire(blocking=False):
+            self._fail(request_id, "账号正在处理请求，请稍后重试", "BusyError")
+            return
+        try:
+            command(request_id)
+        finally:
+            self._session_lock.release()
+
+    def _session_maintenance_loop(self):
+        while not self._maintenance_stop.wait(1):
+            try:
+                self._check_idle_session()
+            except Exception as exc:
+                logging.warning("会话维护检查暂缓（%s）", type(exc).__name__)
+
+    def _check_idle_session(self):
+        if (not self._session_authenticated or self._last_cfg is None
+                or time.monotonic() < self._next_session_check or self._thread is not None):
+            return
+        if not self._session_lock.acquire(blocking=False):
+            return
+        try:
+            if self._thread is not None or self._closed:
+                return
+            self._next_session_check = time.monotonic() + 1200
+            self._session.cancel_token = self._maintenance_token
+            client = RailwayClient(self._last_cfg, session=self._session,
+                                   cancel_token=self._maintenance_token, event_sink=self._relay)
+            try:
+                client.check_session()
+            except Exception:
+                # check_session emits a redacted failed/expired distinction.
+                pass
+        finally:
+            self._session.cancel_token = None
+            self._session_lock.release()
+
     def _engine_thread(self, settings: Mapping[str, Any], login_only: bool = False) -> None:
+        if not hasattr(self, "_session_lock"):
+            self._session_lock = threading.RLock()
+        with self._session_lock:
+            self._engine_thread_locked(settings, login_only)
+
+    def _engine_thread_locked(self, settings: Mapping[str, Any], login_only: bool = False) -> None:
         token = self._token
         exit_code = 1
         exit_message = "任务已结束"
@@ -708,6 +876,7 @@ class Sidecar:
                                 cart_items=[{"from_station": "北京西", "to_station": "郑州东",
                                              "train_scope": "all", "train_code": "", "seat_type": "二等座"}])
             cfg = build_app_config(settings)
+            self._last_cfg = cfg
             level = getattr(logging, str(cfg.log_level).upper(), logging.INFO)
             try:
                 self._pipeline.configure_task(level, cfg.passenger_names, LOG_FILE)
@@ -789,6 +958,12 @@ class Sidecar:
         if self._closed:
             return
         self._closed = True
+        if self._experiment is not None and self._experiment.active:
+            self._experiment.stop_reason = "app_shutdown"
+        self._maintenance_stop.set()
+        self._maintenance_token.cancel()
+        if self._maintenance_thread is not None:
+            self._maintenance_thread.join(timeout=15)
         self.stop()
         thread = self._thread
         if thread is not None and thread.is_alive():

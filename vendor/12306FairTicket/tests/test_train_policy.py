@@ -10,6 +10,7 @@ from ticket_app.gui.validation import validate_gui_mapping
 from ticket_app.train_policy import (
     classify_train_codes,
     normalize_train_codes,
+    train_number_hint,
 )
 
 
@@ -25,7 +26,7 @@ def config_values(*, seats=("二等座",), **updates):
 
 @pytest.mark.parametrize(("raw", "expected"), [
     ("g1，d2、C3", "high_speed"),
-    ("K123;Z99；T8\n1461", "conventional"),
+    ("K123;Z99；T8\n1461", "all"),
     ("G9\tK20", "all"),
     (["1461"], "conventional"),
     ([], None), (";，\n\t", None), ("G", None),
@@ -33,6 +34,46 @@ def config_values(*, seats=("二等座",), **updates):
 ])
 def test_classification_uses_shared_list_parser_and_rejects_incomplete_inputs(raw, expected):
     assert classify_train_codes(raw) == expected
+
+
+@pytest.mark.parametrize(("raw", "as_of", "expected"), [
+    # Before the first batch the old 2014 mapping still applies.
+    ("K123", "2026-11-24", "conventional"),
+    ("T8", "2026-11-24", "conventional"),
+    ("Z99;1461", "2026-11-24", "conventional"),
+    # At/after the first batch T/K are retired until the second batch, so the
+    # only honest answer is "cannot pin one family".
+    ("K123", "2026-11-25", "all"),
+    ("T8", None, "all"),
+    ("K123;V9", "2026-11-26", "all"),
+    # New conventional letters are stable; X/G/D/C/S are always EMUs.
+    ("N146;V9;Z99;Y701;1461", "2026-11-26", "conventional"),
+    ("X1;G2;D1;C3;S5", None, "high_speed"),
+    ("X1;V9", "2026-11-26", "all"),
+])
+def test_classification_respects_the_numbering_era(raw, as_of, expected):
+    assert classify_train_codes(raw, as_of) == expected
+
+
+@pytest.mark.parametrize(("code", "train_date", "fragment"), [
+    ("K599", "2026-11-26", "Z/N/V"),
+    ("T22", "2026-11-26", "转作动车组"),
+    ("1461", "2026-11-26", "无字头"),
+    ("V599", "2026-11-24", "2026-11-25"),
+    ("N145", "2026-11-24", "2026-11-25"),
+    ("K599", "2026-11-24", None),
+    ("V599", "2026-11-26", None),
+    ("G79", "2026-11-26", None),
+    ("Z99", "2026-11-26", None),
+    ("K599", None, None),
+    ("not-a-train", "2026-11-26", None),
+])
+def test_train_number_hint_only_explains_transition_codes(code, train_date, fragment):
+    hint = train_number_hint(code, train_date)
+    if fragment is None:
+        assert hint is None
+    else:
+        assert hint and fragment in hint
 
 
 @pytest.mark.parametrize("separator", [",", "，", "、", ";", "；", "\n", "\r\n", "\t"])

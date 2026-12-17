@@ -34,7 +34,7 @@
 
 **系统要求：macOS 26 或更新版本，Apple Silicon（M 系列芯片）。**
 
-1. 从 [Releases](https://github.com/PYFGDUF/FairTicketMac/releases/latest) 下载 `FairTicketMac-1.0.0-macos-arm64.dmg`。
+1. 从 [Releases](https://github.com/PYFGDUF/FairTicketMac/releases/latest) 下载 `FairTicketMac-1.0.1-macos-arm64.dmg`。
 2. 打开 DMG，将 **FairTicketMac.app** 拖入 **Applications**。
 3. 添加备选 → 设置日期与时间 → 填写乘车人 → 检查配置 → 确认后开始任务。
 4. 按提示扫码登录；成功后前往 12306 官方订单页核对并支付。

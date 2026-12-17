@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Tuple
@@ -6,7 +7,10 @@ from typing import Any, Dict, List, Tuple
 import json5
 
 from .configuration import MONTH_NAMES, SEAT_SPECS, WEEKDAY_NAMES
-from .train_policy import HIGH_SPEED_PREFIXES
+from .train_policy import RESPONSE_SAFE_EMU_PREFIXES
+
+
+_MISSING_SEAT_TYPES_WARNED: set[str] = set()
 
 
 def _display_stock(value: str) -> str:
@@ -34,10 +38,30 @@ def _is_terminal_order_failure(message: Any) -> bool:
 
 
 def _resolve_submit_seat_code(seat_label: str, ticket: Dict[str, Any]) -> str:
+    """Return the order seat code for a label.
+
+    Standing tickets are submitted as either second class ("O") or hard seat
+    ("1"). Which one applies is a property of the train's seat inventory, not
+    of its prefix: after the 2026 reform T/K may be EMUs while older dates
+    still schedule conventional trains. Read the response's seat-type codes
+    first and fall back to the prefix only when a legacy/mock response omits
+    them.
+    """
+
     if seat_label != "无座":
         return SEAT_SPECS[seat_label].submit_code
-    train_code = ticket["station_train_code"].upper()
-    return "O" if train_code.startswith(HIGH_SPEED_PREFIXES) else "1"
+    raw_codes = ticket.get("seat_types")
+    codes = raw_codes.strip().upper() if isinstance(raw_codes, str) else ""
+    if "O" in codes:
+        return "O"
+    if "1" in codes:
+        return "1"
+    train_code = str(ticket.get("station_train_code") or "").upper()
+    warning_key = str(ticket.get("train_no") or train_code or "unknown")
+    if warning_key not in _MISSING_SEAT_TYPES_WARNED:
+        _MISSING_SEAT_TYPES_WARNED.add(warning_key)
+        logging.warning("%s 缺少有效席别代码，无座提交码按字头回退；请核对 12306 官方余票", train_code or warning_key)
+    return "O" if train_code[:1] in RESPONSE_SAFE_EMU_PREFIXES else "1"
 
 
 def _format_queue_date(train_date: str) -> str:

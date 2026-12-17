@@ -23,7 +23,7 @@ public final class ManagedAccount: Identifiable {
 
     var name: String { model.accountName }
 
-    init(saved: SavedAccount, root: URL) throws {
+    init(saved: SavedAccount, root: URL, experimentEnabled: Bool = false) throws {
         id = saved.id
         let directory = root.appendingPathComponent("accounts/\(saved.id.uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -33,6 +33,8 @@ public final class ManagedAccount: Identifiable {
             "FAIRTICKET_DATA_DIR": directory.path,
             "FAIRTICKET_COORDINATOR_DIR": root.appendingPathComponent("coordination").path,
             "FAIRTICKET_ACCOUNT_ID": saved.id.uuidString,
+            "FAIRTICKET_SESSION_EXPERIMENT": experimentEnabled ? "1" : "0",
+            "FAIRTICKET_EXPERIMENT_BUILD_ID": Bundle.main.object(forInfoDictionaryKey: "FairTicketExperimentBuildID") as? String ?? "development",
         ]
         model = AppModel(client: SidecarClient(configuration: configuration),
                          savedSettings: saved.settings.isEmpty ? nil : saved.settings,
@@ -85,7 +87,10 @@ public final class AccountCoordinator: ObservableObject {
                 let first = SavedAccount(id: UUID(), name: "账号 1", settings: [:])
                 document = AccountDocument(selected: first.id, accounts: [first])
             }
-            accounts = try document.accounts.map { try ManagedAccount(saved: $0, root: self.directory) }
+            accounts = try document.accounts.enumerated().map { index, saved in
+                try ManagedAccount(saved: saved, root: self.directory,
+                                   experimentEnabled: index == 0 && Bundle.main.object(forInfoDictionaryKey: "FairTicketSessionExperimentEnabled") as? Bool == true)
+            }
             selectedID = accounts.contains { $0.id == document.selected } ? document.selected : accounts.first?.id
             for account in accounts { observe(account) }
             loaded = true
@@ -156,7 +161,8 @@ public final class AccountCoordinator: ObservableObject {
                        model.$accountName.map { _ in () }.eraseToAnyPublisher(),
                        model.$accountIdentity.map { _ in () }.eraseToAnyPublisher(),
                        model.$orderDisposition.map { _ in () }.eraseToAnyPublisher(),
-                       model.$isPreparingLogin.map { _ in () }.eraseToAnyPublisher()]
+                       model.$isPreparingLogin.map { _ in () }.eraseToAnyPublisher(),
+                       model.$sessionExperiment.map { _ in () }.eraseToAnyPublisher()]
         Publishers.MergeMany(changes).receive(on: RunLoop.main).sink { [weak self] in
             self?.objectWillChange.send()
         }.store(in: &tokens)

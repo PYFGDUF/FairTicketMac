@@ -11,6 +11,7 @@ import requests
 from ticket_app.client import RailwayClient
 from ticket_app.configuration import AppConfig, preference_capabilities
 from ticket_app.gui.settings import DEFAULT_VALUES, build_app_config, load_gui_settings, save_gui_settings
+from ticket_app.helpers import _MISSING_SEAT_TYPES_WARNED, _resolve_submit_seat_code
 from ticket_app.runner import TicketRunner
 
 
@@ -131,3 +132,34 @@ def test_gui_json_and_cli_config_accept_exact_new_labels(tmp_path, seats):
     inactive = {**loaded, "cart_items": [{**loaded["cart_items"][0], "seat_type": "硬座"}],
                 "passenger_names": ["甲", "乙"]}
     assert build_app_config(inactive).seat_types == ["硬座"]
+
+
+@pytest.mark.parametrize(("codes", "train", "expected", "warnings"), [
+    ("9MOO", "G559", "O", 0),
+    ("JOIO", "D35", "O", 0),
+    ("1341", "V599", "1", 0),
+    ("1431", "N145", "1", 0),
+    # Data wins over the letter: an old K row still reports hard seat, while a
+    # second-batch K EMU would report second class.
+    ("1341", "K599", "1", 0),
+    ("OM", "K599", "O", 0),
+    # Legacy/mock responses without seat codes fall back to safe prefixes.
+    ("", "V599", "1", 1),
+    ("", "N145", "1", 1),
+    ("", "X1", "O", 1),
+])
+def test_standing_ticket_code_follows_inventory_not_prefix(codes, train, expected, warnings, caplog):
+    _MISSING_SEAT_TYPES_WARNED.clear()
+    parsed = ticket(codes, train)
+    with caplog.at_level(logging.WARNING):
+        assert _resolve_submit_seat_code("无座", parsed) == expected
+    assert len(caplog.records) == warnings
+
+
+def test_missing_seat_type_warning_is_deduplicated(caplog):
+    _MISSING_SEAT_TYPES_WARNED.clear()
+    parsed = ticket("", "V599")
+    with caplog.at_level(logging.WARNING):
+        assert _resolve_submit_seat_code("无座", parsed) == "1"
+        assert _resolve_submit_seat_code("无座", parsed) == "1"
+    assert len(caplog.records) == 1

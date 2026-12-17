@@ -15,6 +15,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${CONFIG:-debug}"
 APP_NAME="FairTicketMac"
 BUNDLE="$ROOT/build/$APP_NAME.app"
+if [[ "${FAIRTICKET_EXPERIMENT_BUILD:-0}" == "1" ]]; then
+  BUNDLE="$ROOT/build/FairTicketMac-SessionExperiment.app"
+fi
 
 cd "$ROOT"
 
@@ -32,6 +35,12 @@ echo "==> assembling $BUNDLE"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$BUNDLE/Contents/Info.plist"
+if [[ "${FAIRTICKET_EXPERIMENT_BUILD:-0}" == "1" ]]; then
+  /usr/libexec/PlistBuddy -c 'Add :FairTicketSessionExperimentEnabled bool true' "$BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.pengyufeng.fairticket.session-experiment' "$BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName FairTicket登录态实验' "$BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleName FairTicket登录态实验' "$BUNDLE/Contents/Info.plist"
+fi
 cp "$BIN" "$BUNDLE/Contents/MacOS/$APP_NAME"
 printf 'APPL????' > "$BUNDLE/Contents/PkgInfo"
 
@@ -67,6 +76,10 @@ if [[ -x "$ENGINE" ]]; then
   echo "==> embedding frozen engine"
   mkdir -p "$BUNDLE/Contents/Resources/engine"
   cp "$ENGINE" "$BUNDLE/Contents/Resources/engine/run-sidecar"
+  if [[ "${FAIRTICKET_EXPERIMENT_BUILD:-0}" == "1" ]]; then
+    ENGINE_SHA="$(shasum -a 256 "$ENGINE" | awk '{print $1}')"
+    /usr/libexec/PlistBuddy -c "Add :FairTicketExperimentBuildID string $ENGINE_SHA" "$BUNDLE/Contents/Info.plist"
+  fi
 else
   echo "==> no frozen engine; the app will run the development checkout"
   echo "    (run ./script/build_engine.sh to embed one)"

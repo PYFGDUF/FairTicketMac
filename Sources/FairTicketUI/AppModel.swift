@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import FairTicketKit
@@ -151,6 +152,63 @@ public final class AppModel: ObservableObject {
     private let restoredSettings: [String: JSONValue]?
     private let managedAccount: Bool
     private var isShuttingDown = false
+    @Published private(set) var sessionExperiment = SessionExperimentSnapshot.idle
+    var experimentActivity = ExperimentActivity()
+    private var experimentSleepObserver: NSObjectProtocol?
+    var sessionExperimentEnabled: Bool { capabilities?.sessionExperiment == true }
+    var sessionExperimentTitle: String {
+        switch sessionExperiment.state {
+        case "waiting_login": return "等待扫码"
+        case "observing": return "后台观察中"
+        case "expired": return "已失效"
+        case "completed": return "完成24小时观察"
+        case "interrupted": return "已中断"
+        default: return "尚未开始"
+        }
+    }
+
+    func startSessionExperiment() async {
+        guard sessionExperimentEnabled, !isRunning, !needsOrderReview else { return }
+        qrImageData = nil
+        applySessionExperiment(.waiting)
+        experimentActivity.acquire()
+        experimentSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.stopSessionExperiment(reason: "system_sleep") }
+        }
+        do {
+            try await client.startSessionExperiment()
+        } catch {
+            applySessionExperiment(.idle)
+            startBlockedMessage = error.localizedDescription
+        }
+    }
+
+    func stopSessionExperiment(reason: String = "manual_stop") async {
+        guard sessionExperiment.isActive else { return }
+        do { try await client.stopSessionExperiment(reason: reason) }
+        catch { startBlockedMessage = error.localizedDescription }
+    }
+
+    private func releaseExperimentActivity() {
+        experimentActivity.release()
+        if let observer = experimentSleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            experimentSleepObserver = nil
+        }
+    }
+
+    func applySessionExperiment(_ snapshot: SessionExperimentSnapshot) {
+        let wasActive = sessionExperiment.isActive
+        sessionExperiment = snapshot
+        if !snapshot.isActive {
+            releaseExperimentActivity()
+            qrImageData = nil
+            phase = nil
+            if wasActive && snapshot.state != "idle" { NSApp?.requestUserAttention(.informationalRequest) }
+        }
+    }
     @Published var accountName: String
     @Published private(set) var accountIdentity = ""
     @Published private(set) var isPreparingLogin = false
@@ -175,6 +233,7 @@ public final class AppModel: ObservableObject {
     @Published private(set) var isStopping = false
 
     public func openOrders() {
+        guard !sessionExperiment.isActive else { return }
         if let existing = orderWindow {
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
@@ -234,6 +293,8 @@ public final class AppModel: ObservableObject {
     }
 
     public func shutdown() async {
+        if sessionExperiment.isActive { try? await client.stopSessionExperiment(reason: "app_shutdown") }
+        releaseExperimentActivity()
         isShuttingDown = true
         client.onTermination = nil
         await client.shutdown()
@@ -274,6 +335,9 @@ public final class AppModel: ObservableObject {
                 return
             }
             self.capabilities = capabilities
+            if capabilities.sessionExperiment == true {
+                applySessionExperiment(try await client.sessionExperimentStatus())
+            }
             if let state = capabilities.coordinationState { orderDisposition = state }
             // The window opens on the backend's declared initial state, which is
             // deliberately not `defaults`: it clears the seat selection and the
@@ -356,6 +420,11 @@ public final class AppModel: ObservableObject {
 
     func handleEngineExit(code: Int32) {
         guard !isShuttingDown else { return }
+        releaseExperimentActivity()
+        if sessionExperiment.isActive {
+            sessionExperiment.state = "interrupted"
+            sessionExperiment.reason = "engine_exited"
+        }
         orderWindow?.close()
         isPreparingLogin = false
         if managedAccount && needsOrderReview && orderDisposition != "success" {
@@ -380,6 +449,13 @@ public final class AppModel: ObservableObject {
     /// `swift test` asserts on state instead of comparing screenshots.
     func apply(_ event: RuntimeEvent) {
         guard !isShuttingDown else { return }
+        if event.rawKind == "session_experiment" {
+            if let data = try? JSONEncoder().encode(JSONValue.object(event.data)),
+               let snapshot = try? JSONDecoder().decode(SessionExperimentSnapshot.self, from: data) {
+                applySessionExperiment(snapshot)
+            }
+            return
+        }
         if event.rawKind == "account_identity" {
             accountIdentity = event.data["label"]?.stringValue ?? ""
             return
@@ -616,6 +692,7 @@ public final class AppModel: ObservableObject {
     var countdownToRelease: Double? { countdown(at: Date()) }
 
     var isRunning: Bool {
+        if sessionExperiment.isActive { return true }
         switch runState {
         case .starting, .running: return true
         case .idle, .finished: return false
@@ -875,6 +952,7 @@ public final class AppModel: ObservableObject {
     }
 
     func stopTask() async {
+        if sessionExperiment.isActive { await stopSessionExperiment(); return }
         guard isRunning else { return }
         isStopping = true
         phaseMessage = "正在停止…"

@@ -1,6 +1,6 @@
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import requests
@@ -13,6 +13,7 @@ from .preferences import OrderPreferencePayload, build_order_preference_payload
 from .passengers import is_student_ticket_rejection, select_passengers
 from .runtime import CancellationToken, EventSink, RunCancelled, emit_event
 from .stations import StationStore
+from .train_policy import CUTOVER_BATCH1, is_reused_prefix, train_number_hint
 from .configuration import SHARED_BERTH_CODES
 
 
@@ -79,6 +80,8 @@ class TicketRunner:
         self.clock.timeout = cfg.request_timeout_seconds
         self.stations = StationStore(self.client.session, cfg)
         self._ambiguous_berth_warnings: set[tuple[str, str]] = set()
+        self._train_number_hint_keys: set[tuple[str, str, str]] = set()
+        self._reused_prefix_warned: set[str] = set()
         self._order_state = "safe"
         self.coordination = None
 
@@ -298,6 +301,7 @@ class TicketRunner:
         logging.info("本次登录复查时间 %s；最终校时时间 %s", login_at.strftime("%H:%M:%S"), sync_at.strftime("%H:%M:%S"))
         self._waiting_phase()
         self._maintenance_available(True)
+        next_session_check = now + timedelta(seconds=1200)
         try:
             while True:
                 self._safe_checkpoint()
@@ -312,6 +316,10 @@ class TicketRunner:
                     self._perform_maintenance(action)
                     continue
                 now = self.clock.now()
+                if not self._login_required and now < login_at and now >= next_session_check:
+                    next_session_check = now + timedelta(seconds=1200)
+                    self._perform_maintenance("check_login", automatic=True, periodic=True)
+                    continue
                 if not self._scheduled_login_done and now >= login_at:
                     self._scheduled_login_done = True
                     self._perform_maintenance("check_login", automatic=True)
@@ -362,7 +370,7 @@ class TicketRunner:
             query_start_timestamp=self._maintenance_query_start.timestamp(),
         )
 
-    def _perform_maintenance(self, action: str, *, automatic: bool = False) -> None:
+    def _perform_maintenance(self, action: str, *, automatic: bool = False, periodic: bool = False) -> None:
         self._safe_checkpoint()
         self._maintenance_available(True, busy=True)
         self.cancel_token.discard_action(action)
@@ -378,7 +386,7 @@ class TicketRunner:
                     # A network failure is not proof of expiry. A manual check
                     # leaves the previous state intact; the scheduled safeguard
                     # must fail visibly instead of silently assuming validity.
-                    if automatic or coalescing_due:
+                    if (automatic and not periodic) or coalescing_due:
                         raise AppError("开售前登录复查失败，无法确认会话；请重新开始任务重试") from None
                     return
                 self._safe_checkpoint()
@@ -543,10 +551,16 @@ class TicketRunner:
             if tickets is None:
                 continue
             matching = False
+            code_seen = False
             for ticket in sorted(tickets, key=lambda row: row.get("station_train_code", "").upper()):
                 train_code = ticket.get("station_train_code", "").upper()
-                if item.train_scope == "specific" and train_code != item.train_code:
-                    continue
+                if item.train_scope == "specific":
+                    if train_code != item.train_code:
+                        continue
+                    # The code exists even if it cannot be bought; a rename hint
+                    # must not fire just because this train is sold out.
+                    code_seen = True
+                    self._warn_reused_prefix(ticket, train_code)
                 if not ticket.get("can_buy"):
                     continue
                 candidate = self._candidate_for_seat(ticket, item.seat_type)
@@ -562,8 +576,16 @@ class TicketRunner:
                 candidate["train_code"] = train_code
                 yield candidate
             if not matching:
-                emit_event(self.event_sink, "query_empty",
-                           f"备选 {index} 查询成功，当前没有可尝试的{item.seat_type}", **item_context)
+                message = f"备选 {index} 查询成功，当前没有可尝试的{item.seat_type}"
+                if item.train_scope == "specific" and not code_seen:
+                    hint = train_number_hint(item.train_code, self.cfg.train_date)
+                    if hint:
+                        hint_key = (from_code, to_code, item.train_code)
+                        if hint_key not in self._train_number_hint_keys:
+                            self._train_number_hint_keys.add(hint_key)
+                            logging.info("车次 %s 未出现在查询结果：%s", item.train_code, hint)
+                        message = f"{message}；{hint}"
+                emit_event(self.event_sink, "query_empty", message, **item_context)
 
     @staticmethod
     def _candidate_context(candidate: Dict[str, Any]) -> Dict[str, Any]:
@@ -576,6 +598,30 @@ class TicketRunner:
             if name in candidate:
                 context[name] = candidate[name]
         return context
+
+    def _warn_reused_prefix(self, ticket: Dict[str, Any], train_code: str) -> None:
+        """Warn when a T/K code is actually scheduled under the new rules.
+
+        No passenger T/K trains survive the first batch, so a match on or after
+        2026-11-25 can only be a later-batch EMU carrying a reused letter.
+        """
+
+        if not is_reused_prefix(train_code):
+            return
+        try:
+            boarding = date.fromisoformat(str(self.cfg.train_date)[:10])
+        except ValueError:
+            return
+        if boarding < CUTOVER_BATCH1:
+            return
+        warning_key = str(ticket.get("train_no") or train_code)
+        if warning_key in self._reused_prefix_warned:
+            return
+        self._reused_prefix_warned.add(warning_key)
+        logging.warning(
+            "%s：K/T 字头在 2026 车次改革后转作动车组；若这是按旧车次查找，请核对车次与时刻",
+            train_code,
+        )
 
     def _candidate_for_seat(self, ticket: Dict[str, Any], seat_label: str) -> Optional[Dict[str, Any]]:
         spec = SEAT_SPECS[seat_label]

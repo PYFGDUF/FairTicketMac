@@ -83,6 +83,7 @@ private struct AccountTab: View {
     let onRemove: () -> Void
     @ObservedObject private var model: AppModel
     @Environment(\.colorScheme) private var scheme
+    @State private var showsExperiment = false
     @State private var confirmsReview = false
     @State private var confirmsRemoval = false
 
@@ -111,6 +112,10 @@ private struct AccountTab: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             Menu {
+                if model.sessionExperimentEnabled {
+                    Button("登录态实测…") { showsExperiment = true }
+                    Divider()
+                }
                 if model.engineState.isReady && !model.isRunning {
                     Button(model.accountIdentity.isEmpty ? "扫码登录" : "检查登录") {
                         onSelect()
@@ -138,6 +143,7 @@ private struct AccountTab: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(selected ? Theme.brand.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Theme.brand.opacity(0.5) : Theme.hairline(scheme)))
+        .sheet(isPresented: $showsExperiment) { SessionExperimentView(model: model) }
         .alert("确认订单核对", isPresented: $confirmsReview) {
             Button("返回", role: .cancel) {}
             Button("已核对，解除占用") { Task { await model.acknowledgeOrders() } }
@@ -151,6 +157,7 @@ private struct AccountTab: View {
     }
 
     private var status: String {
+        if model.sessionExperiment.isActive { return model.sessionExperimentTitle }
         if model.isPreparingLogin { return "正在扫码登录" }
         if model.isRunning { return model.phase?.title ?? "准备中" }
         if model.needsOrderReview { return "请核对订单" }

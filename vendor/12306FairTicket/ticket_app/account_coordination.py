@@ -204,6 +204,9 @@ class CoordinatedSession(requests.Session):
         # Preserve capacity for a submitted order's result before fresh queries.
         priority = 0 if "/queryOrderWaitTime" in request.url else 1
         self.coordinator.pace(self.cancel_token, priority=priority)
+        hook = getattr(self, "_experiment_send_ready", None)
+        if hook is not None:
+            hook()
         response = super().send(request, **kwargs)
         if response.status_code in {429, 503}:
             try:

@@ -467,7 +467,7 @@ class CartDialog(QDialog):
         self.train_scope.addItem("不限车次", "all")
         self.train_code = QLineEdit()
         self.train_code.setAccessibleName("编辑项目的指定车次")
-        self.train_code.setPlaceholderText("仅一个车次，例如 G101")
+        self.train_code.setPlaceholderText("仅一个车次，例如 G101 / V599")
         self.train_scope.currentIndexChanged.connect(self._scope_changed)
         fields.addWidget(QLabel("车次范围"), 2, 0)
         fields.addWidget(QLabel("车次"), 2, 1)

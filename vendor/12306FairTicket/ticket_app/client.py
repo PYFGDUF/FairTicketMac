@@ -102,7 +102,7 @@ class RailwayClient:
             jar.set_cookie(cookie)
         jar.save(ignore_discard=True, ignore_expires=True)
 
-    def check_session(self) -> bool:
+    def check_session(self, *, allow_redirects: bool = True, strict: bool = False) -> bool:
         """Distinguish a confirmed expiry from a failed/ambiguous check."""
 
         self.cancel_token.checkpoint()
@@ -111,12 +111,15 @@ class RailwayClient:
                 f"{BASE_URL}/otn/login/checkUser",
                 data={"_json_att": ""},
                 timeout=self.cfg.request_timeout_seconds,
+                **({"allow_redirects": False} if not allow_redirects else {}),
             )
             self.cancel_token.checkpoint()
             status = getattr(response, "status_code", 200)
             if isinstance(status, int) and not 200 <= status < 300:
                 raise ValueError("HTTP error")
             payload = response.json()
+            if strict and (status != 200 or not isinstance(payload, dict) or payload.get("status") is not True):
+                raise ValueError("unconfirmed experiment response")
             if not isinstance(payload, dict) or payload.get("status", True) is not True:
                 raise ValueError("invalid status")
             data = payload.get("data")
@@ -362,7 +365,13 @@ class RailwayClient:
             "purpose_codes": self.cfg.purpose_codes,
         }
         last_error = ""
-        for endpoint in ("query", "queryA", "queryZ"):
+        endpoints = ["query", "queryA", "queryZ"]
+        attempted_endpoints: set[str] = set()
+        while endpoints and len(attempted_endpoints) < 4:
+            endpoint = endpoints.pop(0)
+            if endpoint in attempted_endpoints:
+                continue
+            attempted_endpoints.add(endpoint)
             self.cancel_token.checkpoint()
             try:
                 if before_request is not None:
@@ -382,6 +391,13 @@ class RailwayClient:
                 payload = response.json()
                 if not isinstance(payload, dict) or payload.get("status") is not True:
                     last_error = "服务端未确认查询成功"
+                    # 12306 routes leftTicket requests through a server-named
+                    # endpoint (for example queryG) inside the 302 body. Follow
+                    # only that same-host, fixed-shape path, at most once per
+                    # name and never past the shared attempt limit.
+                    redirected = self._redirect_query_endpoint(payload)
+                    if redirected and redirected not in attempted_endpoints:
+                        endpoints.insert(0, redirected)
                     continue
                 data = payload.get("data")
                 if not isinstance(data, dict) or not isinstance(data.get("result"), list):
@@ -415,6 +431,22 @@ class RailwayClient:
         if last_error:
             logging.warning("余票查询失败: %s", last_error)
         return TicketQueryResult(False, [], last_error or "未取得有效余票响应")
+
+    @staticmethod
+    def _redirect_query_endpoint(payload: Any) -> Optional[str]:
+        """Extract a same-host leftTicket endpoint name from a routing body.
+
+        Only the bare ``leftTicket/<name>`` form is accepted; absolute URLs,
+        extra path segments and lookalikes are ignored.
+        """
+
+        if not isinstance(payload, dict):
+            return None
+        raw = payload.get("c_url")
+        if not isinstance(raw, str):
+            return None
+        match = re.fullmatch(r"leftTicket/([A-Za-z0-9]{1,16})", raw.strip())
+        return match.group(1) if match else None
 
     @staticmethod
     def _parse_tickets(results: List[str], station_map: Dict[str, str]) -> List[Dict[str, Any]]:

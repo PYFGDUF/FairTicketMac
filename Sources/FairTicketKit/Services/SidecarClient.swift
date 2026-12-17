@@ -477,6 +477,18 @@ public final class SidecarClient {
         return try reply.decode(Payload.self).stopping
     }
 
+    public func startSessionExperiment() async throws {
+        _ = try await send("session_experiment_start")
+    }
+
+    public func sessionExperimentStatus() async throws -> SessionExperimentSnapshot {
+        try await send("session_experiment_status").decode(SessionExperimentSnapshot.self)
+    }
+
+    public func stopSessionExperiment(reason: String = "manual_stop") async throws {
+        _ = try await send("session_experiment_stop", ["reason": .string(reason)])
+    }
+
     public func prepareLogin() async throws -> StartResult {
         try await send("prepare_login").decode(StartResult.self)
     }
