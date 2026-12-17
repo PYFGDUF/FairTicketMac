@@ -1,0 +1,32 @@
+name: Build FairTicketMac 1.0.1
+on:
+  push:
+    branches: [build/dmg-c328794]
+permissions:
+  contents: read
+jobs:
+  dmg:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: c328794e193b725284b874ece21628d1866d484c
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: |
+          test "$(uname -m)" = arm64
+          plutil -replace CFBundleShortVersionString -string 1.0.1 Resources/Info.plist
+          plutil -replace CFBundleVersion -string 2 Resources/Info.plist
+          sed -i '' 's/^VERSION="1.0.0"/VERSION="1.0.1"/' script/package_release.sh
+          FAIRTICKET_REPO="$PWD/vendor/12306FairTicket" FAIRTICKET_PYPI=https://pypi.org/simple bash script/build_engine.sh
+          bash script/package_release.sh
+          cd build/releases
+          hdiutil verify *.dmg
+          shasum -a 256 -c *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: build/releases/*
