@@ -1,32 +1,31 @@
-name: Build FairTicketMac 1.0.1
+name: Publish FairTicketMac 1.0.1
 on:
   push:
     branches: [build/dmg-c328794]
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  dmg:
-    runs-on: macos-latest
-    timeout-minutes: 25
+  publish:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: c328794e193b725284b874ece21628d1866d484c
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - run: |
-          test "$(uname -m)" = arm64
-          plutil -replace CFBundleShortVersionString -string 1.0.1 Resources/Info.plist
-          plutil -replace CFBundleVersion -string 2 Resources/Info.plist
-          sed -i '' 's/^VERSION="1.0.0"/VERSION="1.0.1"/' script/package_release.sh
-          FAIRTICKET_REPO="$PWD/vendor/12306FairTicket" FAIRTICKET_PYPI=https://pypi.org/simple bash script/build_engine.sh
-          bash script/package_release.sh
-          cd build/releases
-          hdiutil verify *.dmg
-          shasum -a 256 -c *.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           name: dmg
-          path: build/releases/*
+          run-id: 50110388057
+          github-token: ${{ github.token }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: PYFGDUF/FairTicketMac
+        run: |
+          sha256sum -c *.sha256
+          cat *.sha256
+          sha=c328794e193b725284b874ece21628d1866d484c
+          test "$(gh api repos/PYFGDUF/FairTicketMac/commits/main --jq .sha)" = "$sha"
+          gh release create v1.0.1 --target "$sha" --title 'FairTicketMac 1.0.1' --notes '修复车站选择、运行状态显示和购物车编辑控件的问题。
+
+          适用于 macOS 26 及以上版本的 Apple Silicon Mac。内置 Python 引擎。打开 DMG 后将 FairTicketMac.app 拖入 Applications。
+
+          本版本使用临时签名，未经 Apple 公证。下载后可使用附带的 SHA-256 文件校验。
+
+          [完整变更](https://github.com/PYFGDUF/FairTicketMac/compare/v1.0.0...v1.0.1)' *.dmg *.sha256
