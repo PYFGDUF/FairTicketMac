@@ -43,10 +43,8 @@ else
   echo "==> no AppIcon.icns; run ./script/make_icon.sh to give the app an icon"
 fi
 
-# SwiftPM resource bundles.  FairTicketUI keeps the captured capabilities snapshot and
-# the login-QR fixture, and `Bundle.module` *fatal-errors* when its bundle is missing —
-# so a hand-assembled .app that skips this copy crashes the moment a preview or a demo
-# scenario reads a resource.
+# FairTicketResources loads the fonts and preview fixtures from the SwiftPM
+# bundle in Contents/Resources, just as in package_release.sh.
 COPIES=0
 for bundle in "$BIN_DIR"/*.bundle; do
   [[ -e "$bundle" ]] || continue
