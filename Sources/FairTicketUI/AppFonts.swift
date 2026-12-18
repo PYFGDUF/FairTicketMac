@@ -51,7 +51,7 @@ public enum AppFonts {
 
         for face in uiFaces + dataFaces {
             guard
-                let url = Bundle.module.url(
+                let url = FairTicketResources.bundle?.url(
                     forResource: face,
                     withExtension: "ttf",
                     subdirectory: directory

@@ -124,7 +124,7 @@ enum DemoScenario: String {
     private func qrReady() -> RuntimeEvent {
         var payload: [String: JSONValue] = [:]
         if
-            let url = Bundle.module.url(forResource: "login-qr", withExtension: "json"),
+            let url = FairTicketResources.bundle?.url(forResource: "login-qr", withExtension: "json"),
             let data = try? Data(contentsOf: url),
             let json = try? JSONDecoder().decode(JSONValue.self, from: data),
             let object = json.objectValue

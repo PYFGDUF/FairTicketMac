@@ -20,7 +20,7 @@ enum CapabilitiesSnapshot {
 
     static func load() -> Capabilities? {
         guard
-            let url = Bundle.module.url(forResource: "capabilities", withExtension: "json"),
+            let url = FairTicketResources.bundle?.url(forResource: "capabilities", withExtension: "json"),
             let data = try? Data(contentsOf: url)
         else { return nil }
         return try? JSONDecoder().decode(Capabilities.self, from: data)
