@@ -683,6 +683,14 @@ class Sidecar:
                 self._pipeline.flush()
             except Exception:
                 pass
+            # A transport error or cancellation can arrive after confirm was sent.
+            # Never turn an unconfirmed reservation into a normal "no ticket" exit.
+            state = getattr(self._runner, "order_state", "safe")
+            if state == "success":
+                exit_code, safe_stop, exit_message = 0, False, "任务已完成"
+            elif state != "safe":
+                exit_code, safe_stop = 2, True
+                exit_message = "订单状态无法确认，请先到 12306 核对，避免重复下单"
             cancelled = bool(token is not None and token.is_cancelled)
             self._token = None
             self._thread = None

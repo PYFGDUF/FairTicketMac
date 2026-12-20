@@ -666,3 +666,27 @@ class _StubEvent:
 class _StubConfig:
     log_level = "INFO"
     passenger_names: List[str] = []
+
+@pytest.mark.parametrize("state,expected", [("unknown", True), ("queued", True), ("success", False)])
+def test_late_transport_error_preserves_disposition(monkeypatch, tmp_path, state, expected):
+    writer = _CaptureWriter()
+    bridge = sidecar_module.Sidecar(writer)
+    monkeypatch.setattr(sidecar_module, "LOG_FILE", tmp_path / "app.log")
+
+    class InterruptedRunner:
+        def __init__(self, cfg, **kwargs):
+            self.order_state = state
+
+        def run(self):
+            raise TimeoutError()
+
+    monkeypatch.setattr(sidecar_module, "TicketRunner", InterruptedRunner)
+    monkeypatch.setattr(sidecar_module, "build_app_config", lambda _: _StubConfig())
+    bridge._token = CancellationToken()
+    try:
+        bridge._engine_thread({})
+    finally:
+        bridge.close()
+    terminal = writer.of_kind("exit")[0]["data"]
+    assert terminal["safe_stop"] is expected
+    assert (terminal["exit_code"] == 0) == (state == "success")

@@ -67,3 +67,13 @@ struct OutcomePresentationTests {
         #expect(RunOutcomePresentation.detail(failed) == "登录状态失效，请重新扫码")
     }
 }
+
+@Test("子进程正常退出也不能代替订单成功回执")
+func processExitDoesNotProveBooking() {
+    let interrupted = RunOutcome(event: .terminated(exitCode: 0, mayHaveSubmitted: true))
+    #expect(!interrupted.succeeded)
+    #expect(interrupted.safeStop)
+    let monitor = RunOutcome(event: .terminated(exitCode: 0, mayHaveSubmitted: false))
+    #expect(!monitor.succeeded)
+    #expect(!monitor.safeStop)
+}

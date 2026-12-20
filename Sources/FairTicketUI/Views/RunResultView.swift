@@ -211,7 +211,7 @@ struct RunResultView: View {
     private var orderState: String {
         if outcome.succeeded { return "已提交 · 待支付" }
         if outcome.safeStop { return "状态未知 · 请在 12306 核对" }
-        return "无待支付订单 · 未提交"
+        return model.monitoringOnly ? "仅监控 · 未提交" : "本次未确认出票"
     }
 
     // MARK: Counters
@@ -261,6 +261,12 @@ struct RunResultView: View {
         if outcome.safeStop {
             return "服务端可能已受理这笔订单。请先到 12306 待支付订单核对，再决定是否重试。"
         }
+        if model.monitoringOnly {
+            return model.sawCandidate
+                ? "监控期间曾发现符合条件的余票，未提交订单。购票前请重新查询。"
+                : "本次仅监控，未提交订单。请查看查询记录和结束原因。"
+        }
+        if !outcome.exceptionType.isEmpty { return outcome.message }
         if outcome.wasStoppedByUser {
             // The engine's own distinction: stopping after 排队 ended the *status poll*,
             // not the order the server may already hold — so this points at the official
@@ -269,7 +275,7 @@ struct RunResultView: View {
         }
         return model.cartItems.isEmpty
             ? "购物车为空，本轮没有可尝试的备选。"
-            : "本轮未捕获余票，未提交任何订单。可调整备选车次或时间窗后重试。"
+            : "本轮未确认出票。请核对官方订单状态后再决定是否重试。"
     }
 
     private var reminderRow: some View {

@@ -86,6 +86,8 @@ public final class AppModel: ObservableObject {
     /// Contacts the 12306 account holds, as the engine counted them during this run.
     @Published private(set) var availablePassengerCount: Int?
     @Published private(set) var latestCandidate: String?
+    @Published private(set) var monitoringOnly = false
+    @Published private(set) var sawCandidate = false
     /// The captured ticket source, split out so the running view can lay it out rather
     /// than re-parse the one-line summary.
     @Published private(set) var candidateTrain: String?
@@ -269,7 +271,7 @@ public final class AppModel: ObservableObject {
     private func handleEngineExit(code: Int32) {
         switch runState {
         case .running, .starting:
-            finishRun(RunOutcome(event: RuntimeEvent.terminated(exitCode: Int(code))))
+            apply(.terminated(exitCode: Int(code), mayHaveSubmitted: !monitoringOnly))
         case .idle, .finished:
             break
         }
@@ -348,6 +350,7 @@ public final class AppModel: ObservableObject {
             }
 
         case .candidate:
+            sawCandidate = true
             var parts: [String] = []
             if let train = event.candidateTrain { parts.append(train) }
             if let seat = event.candidateSeatLabel { parts.append(seat) }
@@ -843,6 +846,8 @@ public final class AppModel: ObservableObject {
     func resetRunState() {
         isStopping = false
         currentQueryInterval = nil
+        monitoringOnly = !bool("auto_submit")
+        sawCandidate = false
         safeStopMessage = nil
         preferenceWarnings.removeAll()
         latestCandidate = nil
@@ -1521,13 +1526,13 @@ struct StartSummary: Equatable {
 extension RuntimeEvent {
     /// Build a synthetic terminal event when the child dies without an `exit`
     /// frame, so the UI still leaves its running state.
-    static func terminated(exitCode: Int) -> RuntimeEvent {
+    static func terminated(exitCode: Int, mayHaveSubmitted: Bool) -> RuntimeEvent {
         RuntimeEvent(
             rawKind: "exit",
-            message: "引擎进程已退出（退出码 \(exitCode)）",
+            message: mayHaveSubmitted ? "引擎已退出，请先到 12306 核对订单状态。" : "监控引擎已退出（退出码 \(exitCode)）",
             data: [
-                "exit_code": .number(Double(exitCode)),
-                "safe_stop": .bool(false),
+                "exit_code": .number(Double(exitCode == 0 ? 1 : exitCode)),
+                "safe_stop": .bool(mayHaveSubmitted),
                 "cancelled": .bool(false),
             ],
             timestamp: Date().timeIntervalSince1970
