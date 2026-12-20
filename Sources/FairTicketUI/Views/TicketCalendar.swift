@@ -6,6 +6,7 @@ struct TicketCalendarMonth {
     static var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)
         value.locale = Locale(identifier: "zh_CN")
+        value.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
         value.firstWeekday = 2
         return value
     }
@@ -141,7 +142,7 @@ struct TicketCalendar: View {
         .buttonStyle(.pressable)
         .focusable(false)
         .onHover { hoveredDay = $0 ? day : nil }
-        .accessibilityLabel(day.formatted(.dateTime.year().month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+        .accessibilityLabel(ISO8601Day.string(from: day))
         .accessibilityValue(today ? "今天" : "")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }

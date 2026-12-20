@@ -490,7 +490,9 @@ class Sidecar:
                 "cart_rows": [_cart_row_text(item, index) for index, item in enumerate(items, 1)],
                 "cart_count": len(items),
                 "scope_summary": scope_summary,
-                "priority_preview": "按购物车顺序依次尝试；任意一项成功出票后，其余备选停止。",
+                "priority_preview": ("按购物车顺序依次尝试；任意一项成功出票后，其余备选停止。"
+                                     if canonical.get("auto_submit", True)
+                                     else "免登录轮询所有备选，发现余票后继续监控，不提交订单。"),
                 "seat_types": seat_types,
                 "station_pairs": [[from_station, to_station] for from_station, to_station in pairs],
                 "train_codes": trains,
@@ -642,6 +644,7 @@ class Sidecar:
                 cancel_token=token,
                 session=anonymous or self._session,
             )
+            runner.require_account_review = True
             self._runner = runner
             try:
                 exit_code = int(runner.run())
@@ -736,6 +739,10 @@ def _reserve_stdout() -> BinaryIO:
 
 
 def main(argv: Optional[Iterable[str]] = None) -> int:
+    # The app runs this in its own process. Railway dates use Beijing time.
+    if hasattr(time, "tzset"):
+        os.environ["TZ"] = "Asia/Shanghai"
+        time.tzset()
     writer = ProtocolWriter(_reserve_stdout())
     sidecar = Sidecar(writer)
     return sidecar.serve()

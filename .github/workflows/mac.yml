@@ -23,3 +23,17 @@ jobs:
           CONFIG=release bash script/build_and_run.sh --no-launch
           test -d build/FairTicketMac.app/Contents/Resources/FairTicketMac_FairTicketUI.bundle
           codesign --verify --deep build/FairTicketMac.app
+          FAIRTICKET_ENGINE="$PWD/build/FairTicketMac.app/Contents/Resources/engine/run-sidecar" swift run SidecarProbe
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - working-directory: vendor/12306FairTicket
+        run: |
+          python -m pip install -r requirements/base.txt pytest
+          python -m pytest -q tests/test_{mac_journey,sidecar_protocol,cart_runner,login_maintenance,runner_restart_safety,train_policy,sleeper_seat_codes,login_qr_refresh,client_confirm_safety}.py

@@ -292,7 +292,7 @@ struct DetailView: View {
     @ViewBuilder
     private var tripWindowCard: some View {
         if let start = spec("start_at"), let stop = spec("stop_at") {
-            Card(title: "开始与停止时刻", marker: "可选", markerTint: Theme.textSecondary(scheme)) {
+            Card(title: "开始与停止时刻（北京时间）", marker: "可选", markerTint: Theme.textSecondary(scheme)) {
                 HStack(alignment: .top, spacing: Theme.Space.md) {
                     FieldRow(spec: start)
                     FieldRow(spec: stop)
@@ -324,8 +324,9 @@ struct DetailView: View {
     /// two cards above it, not a property of either one.
     private var tripSafetyNote: some View {
         InlineNote(
-            text: "到达安全停止时刻后程序会立即停止，且不会尝试后续车次——"
-                + "服务端可能已受理订单，请到 12306 待支付订单核对。",
+            text: model.bool("auto_submit")
+                ? "预查询期间不下单。到达停止时间后不再提交新订单，已提交的订单请到 12306 核对。"
+                : "监控不会下单。填写乘车人可按人数筛选余票，留空按一人查询。",
             tone: .neutral
         )
     }

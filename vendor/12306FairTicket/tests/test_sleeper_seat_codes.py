@@ -37,6 +37,7 @@ def seat_candidates(runner, parsed):
 def ticket(codes, train="D1", rw="有", yw="2", edz="无"):
     parts = [""] * 36
     parts[0], parts[1], parts[2], parts[3], parts[11] = "test-secret", "预订", train + "-no", train, "Y"
+    parts[8] = "08:00"
     parts[13] = date.today().strftime("%Y%m%d")
     parts[23], parts[28], parts[30], parts[35] = rw, yw, edz, codes
     return RailwayClient._parse_tickets(["|".join(parts)], {})[0]

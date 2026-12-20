@@ -80,6 +80,7 @@ class TicketRunner:
         self.stations = StationStore(self.client.session, cfg)
         self._ambiguous_berth_warnings: set[tuple[str, str]] = set()
         self._order_state = "safe"
+        self.require_account_review = False
 
     @property
     def order_state(self) -> str:
@@ -180,6 +181,7 @@ class TicketRunner:
             if attempt == 1:
                 _perf_log(self.cfg, "等待结束到首个查票请求准备耗时 %.1fms", _elapsed_ms(first_query_perf))
             candidate_count = 0
+            self._route_failed = False
             # This iterator is lazy: later station pairs are queried only
             # after earlier entries have actually been attempted.
             for candidate in self._round_candidates(target_start):
@@ -217,6 +219,10 @@ class TicketRunner:
                     return 0
                 if not self.safe_to_restart:
                     raise AppError("订单状态尚未确认，整车任务已停止；请到 12306 官方订单页核对")
+            if not candidate_count:
+                message = "本轮部分或全部查询失败，余票未确认" if self._route_failed else "本轮未发现符合条件的余票"
+                emit_event(self.event_sink, "round_empty", message,
+                           retrying=attempt < self.cfg.max_retries)
             _perf_log(self.cfg, "本轮查票总耗时 %.1fms，候选 %s 个", _elapsed_ms(query_start), candidate_count)
         logging.info("已达到最大重试次数，任务结束")
         emit_event(self.event_sink, "phase", "已达到最大重试次数", phase="stopped")
@@ -233,7 +239,7 @@ class TicketRunner:
         passengers = self.client.get_passengers()
         selected = select_passengers(passengers, self.cfg.passenger_names,
                                      getattr(self.cfg, "passenger_ticket_types", None))
-        logging.info("已选择乘车人: %s", "、".join(self.cfg.passenger_names))
+        logging.info("已选择 %d 位乘车人", len(selected))
         emit_event(
             self.event_sink,
             "passengers",
@@ -414,6 +420,9 @@ class TicketRunner:
             logging.warning("重新扫码未完成，任务保持暂停；请点击重新扫码")
             return
         self._safe_checkpoint()
+        if getattr(self, "require_account_review", False) and self.cfg.auto_submit:
+            self._prepared_passengers = {}
+            raise AppError("已重新扫码，无法确认是否为原账号。请核对账号与乘车人，重新确认任务。")
         # QR login can switch accounts: never retain the previous account's
         # passenger credentials or already generated submission strings.
         selected = self._select_passengers() if self.cfg.auto_submit else []
@@ -507,6 +516,7 @@ class TicketRunner:
                 if not result.success and result.error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
                     raise AppError(f"余票查询受限（{result.error}），已停止，请稍后再试")
                 if not result.success:
+                    self._route_failed = True
                     route_tickets[pair] = None
                     message = f"{pair[0]} → {pair[1]} 查询失败，本轮跳过，下一轮重试"
                     logging.warning("%s（%s）", message, result.error)
@@ -538,7 +548,13 @@ class TicketRunner:
                 train_code = ticket.get("station_train_code", "").upper()
                 if item.train_scope == "specific" and train_code != item.train_code:
                     continue
-                if not ticket.get("can_buy"):
+                if not ticket.get("can_buy") or not ticket.get("secret_str"):
+                    continue
+                try:
+                    departure = datetime.strptime(f"{self.cfg.train_date} {ticket['start_time']}", "%Y-%m-%d %H:%M")
+                except (KeyError, ValueError):
+                    continue
+                if self.clock.now() >= departure:
                     continue
                 candidate = self._candidate_for_seat(ticket, item.seat_type)
                 if candidate is None:

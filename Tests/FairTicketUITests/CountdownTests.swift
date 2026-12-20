@@ -118,4 +118,26 @@ struct CountdownTests {
         #expect(model.queryCount == 0)
         #expect(model.phase == .preparing)
     }
+
+    @Test("本轮结束无票时清除上次命中，并显示后续动作")
+    func staleStock() {
+        let model = AppModel.preview()
+        model.apply(RuntimeEvent(rawKind: "candidate", data: ["train": .string("G1")]))
+        #expect(model.latestCandidate != nil)
+        model.apply(RuntimeEvent(rawKind: "round_empty", message: "本轮未发现余票", data: ["retrying": .bool(true)]))
+        #expect(model.latestCandidate == nil)
+        #expect(model.candidateTrain == nil)
+        #expect(model.phaseMessage == "本轮未发现余票，继续查询")
+    }
+
+    @Test("配置修改后确认不会调用引擎")
+    func changedDraft() async {
+        let model = AppModel.preview()
+        model.presentStartSummaryForPreview()
+        model.setBool("auto_submit", !model.bool("auto_submit"))
+        await model.confirmStart()
+        #expect(model.pendingStart == nil)
+        #expect(model.startBlockedMessage != nil)
+        #expect(!model.isRunning)
+    }
 }

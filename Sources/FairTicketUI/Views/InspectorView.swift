@@ -31,8 +31,12 @@ struct InspectorView: View {
                     candidateCard(candidate)
                 }
                 metricsRow
-                accountRow
-                if model.isRunning, model.latestCandidate != nil {
+                if model.bool("auto_submit") {
+                    accountRow
+                } else {
+                    InlineNote(text: "免登录监控，发现余票后继续查询。", tone: .neutral)
+                }
+                if model.isRunning, model.phase == .submitting, model.latestCandidate != nil {
                     InlineNote(
                         text: "已捕获余票，引擎正在提交订单。",
                         tone: .success
@@ -58,6 +62,7 @@ struct InspectorView: View {
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = TicketCalendarMonth.calendar.timeZone
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
@@ -682,7 +687,7 @@ struct InspectorView: View {
         let index = currentIndex
         guard index >= 0 else { return [] }
         let end = min(all.count, index + 1)
-        return Array(all[max(0, end - 3)..<end])
+        return Array(all.prefix(end).filter { model.bool("auto_submit") || $0 != .login }.suffix(3))
     }
 
     private func row(phase: RuntimeEvent.Phase, stepsBehind: Int, isLast: Bool) -> some View {

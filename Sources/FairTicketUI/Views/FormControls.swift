@@ -347,6 +347,7 @@ struct StationField: View {
 /// user's regional settings.
 let ISO8601Day: DateFormatter = {
     let formatter = DateFormatter()
+    formatter.timeZone = TicketCalendarMonth.calendar.timeZone
     formatter.dateFormat = "yyyy-MM-dd"
     formatter.locale = Locale(identifier: "en_US_POSIX")
     return formatter

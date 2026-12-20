@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import requests
 
 from .continuity import continuity, credentials
-from .read_retry import read, wait_hint, backoff
+from .read_retry import read, backoff
 
 from .configuration import AppConfig, AppError, BASE_URL, PreparedPassengerSet, ResponseFormatError
 from .configuration import _elapsed_ms, _perf_log
@@ -83,7 +83,6 @@ class RailwayClient:
         self._query_endpoint = None
         self._query_page_ready = False
         self._query_page_attempt = float("-inf")
-        self.retry_after = 0
         self.background_task = False
         self.bound_check = False
         #: Set by a frontend to ask for a fresh QR code without restarting the task.
@@ -471,7 +470,7 @@ class RailwayClient:
             self.cancel_token.checkpoint()
             response = self.session.get(
                 f"{BASE_URL}/otn/leftTicket/init",
-                params={"linktypeid": "dc"},
+                params={"linktypeid": "dc"}, allow_redirects=False,
                 timeout=self.cfg.request_timeout_seconds,
             )
             status = getattr(response, "status_code", 200)
@@ -525,8 +524,6 @@ class RailwayClient:
                 request_ms = _elapsed_ms(request_start)
                 status = getattr(response, "status_code", 200)
                 if status in (401, 403, 429):
-                    if status == 429:
-                        self.retry_after = wait_hint(response)
                     return TicketQueryResult(False, [], f"HTTP {status}")
                 if status in (502, 503, 504):
                     if before_request is None and len(tried) < 3 and endpoints:

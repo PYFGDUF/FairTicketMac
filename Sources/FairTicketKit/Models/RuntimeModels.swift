@@ -25,6 +25,7 @@ public struct RuntimeEvent: Decodable, Equatable, Sendable {
         case cartItem = "cart_item"
         /// An entry queried successfully and found nothing sellable.
         case queryEmpty = "query_empty"
+        case roundEmpty = "round_empty"
         /// An entry's query round failed.
         case queryFailed = "query_failed"
         /// The server answered with trains whose stations do not match the request.

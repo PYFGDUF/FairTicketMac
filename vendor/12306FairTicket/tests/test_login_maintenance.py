@@ -270,3 +270,12 @@ def test_new_runner_preserves_shared_successful_clock_but_uses_edited_settings()
         assert clock.offset_seconds == 12
         assert clock._base_server_timestamp == 1000
         assert clock._base_perf_counter == 500
+
+
+def test_mac_rescan_requires_new_review(monkeypatch):
+    runner = make_runner(monkeypatch, checks=(False,))
+    runner.require_account_review = True
+    with pytest.raises(AppError, match="原账号"):
+        wait(runner)
+    assert runner._prepared_passengers == {}
+    assert len(runner.login_calls) == 1

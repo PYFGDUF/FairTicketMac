@@ -140,9 +140,6 @@ public final class AppModel: ObservableObject {
     /// Whether the engine's `initialState` has already seeded the draft.  Guards the
     /// reseed on a reconnect; see `connect()`.
     private var seededDraft = false
-    /// True when the last validation request did not complete, so `fieldErrors` is a
-    /// verdict about some earlier draft.  See `requestStart()`.
-
     @Published private(set) var lastRunDuration: TimeInterval?
 
     /// True when this model was filled from the captured capabilities snapshot
@@ -315,13 +312,16 @@ public final class AppModel: ObservableObject {
             if let rtt = event.clockRTTMilliseconds { clockRTTMilliseconds = rtt }
             serverClockReady = clockOffsetSeconds != nil
 
-        case .query:
+        case .roundEmpty:
             latestCandidate = nil
             candidateTrain = nil
             candidateSeat = nil
             candidateStock = nil
             candidateDepartureTime = nil
-            phaseMessage = event.message
+            let retrying = event.data["retrying"]?.boolValue == true
+            phaseMessage = event.message + (retrying ? "，继续查询" : "")
+
+        case .query:
             if let attempt = event.queryAttempt { queryCount = attempt }
             if let limit = event.queryMaxRetries { queryRoundLimit = limit }
             if let interval = event.queryIntervalSeconds { currentQueryInterval = interval }
@@ -537,7 +537,9 @@ public final class AppModel: ObservableObject {
         isValidating = true
         defer { isValidating = false }
         do {
-            let result = try await client.validate(settings)
+            let draft = settings
+            let result = try await client.validate(draft)
+            guard !Task.isCancelled, draft == settings else { return }
             applyValidation(result.errors, byRequest: byRequest)
         } catch {
             // The verdict from the last *completed* check is all that is left, and it is
@@ -546,7 +548,10 @@ public final class AppModel: ObservableObject {
         }
         // Shown next to the train fields and reused verbatim by the start
         // confirmation, so both describe the same order.
-        preview = try? await client.preview(settings)
+        let draft = settings
+        let fresh = try? await client.preview(draft)
+        guard !Task.isCancelled, draft == settings else { return }
+        preview = fresh
     }
 
     /// Record a validation reply.
@@ -602,7 +607,7 @@ public final class AppModel: ObservableObject {
                 return
             }
             applyValidation(result.errors, byRequest: true)
-            if result.errors.isEmpty {
+            if result.valid && result.errors.isEmpty {
                 let reviewed = try await client.preview(draft)
                 guard settings == draft, !reviewed.cartRows.isEmpty else {
                     startBlockedMessage = "配置已变化或备选预览为空，请重新检查。"
@@ -630,6 +635,7 @@ public final class AppModel: ObservableObject {
     /// payload from the same `makeStartSummary`, so what is reviewed is the real view
     /// with real values.
     func presentStartSummaryForPreview() {
+        guard isPreviewSnapshot else { return }
         var summary = makeStartSummary()
         // Without an engine there is no `preview` payload, so the candidate list — the
         // section that carries the attempt order — would render empty.  Built here from
@@ -642,6 +648,7 @@ public final class AppModel: ObservableObject {
                 return "\(train) · \(item.fromStation) → \(item.toStation) · \(item.seatType)"
             }
         }
+        reviewedSettings = settings
         pendingStart = summary
     }
 
