@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-VERSION="1.0.0"
+VERSION="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
 if [[ "${1:-}" != "--skip-build" ]]; then
   swift build -c release --product FairTicketMac
 fi

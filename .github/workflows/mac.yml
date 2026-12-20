@@ -24,6 +24,19 @@ jobs:
           test -d build/FairTicketMac.app/Contents/Resources/FairTicketMac_FairTicketUI.bundle
           codesign --verify --deep build/FairTicketMac.app
           FAIRTICKET_ENGINE="$PWD/build/FairTicketMac.app/Contents/Resources/engine/run-sidecar" swift run SidecarProbe
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          test "$(uname -m)" = arm64
+          bash script/package_release.sh --skip-build
+          cd build/releases
+          hdiutil verify *.dmg
+          shasum -a 256 -c *.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: dmg
+          path: build/releases/*
+          if-no-files-found: error
   engine:
     runs-on: ubuntu-latest
     steps:
@@ -37,3 +50,24 @@ jobs:
         run: |
           python -m pip install -r requirements/base.txt pytest
           python -m pytest -q tests/test_{mac_journey,sidecar_protocol,cart_runner,login_maintenance,runner_restart_safety,train_policy,sleeper_seat_codes,login_qr_refresh,client_confirm_safety}.py
+  publish:
+    needs: [mac, engine]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Release FairTicketMac 1.1.0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: dmg
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c FairTicketMac-1.1.0-macos-arm64.dmg.sha256
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$GITHUB_SHA"
+          gh release create v1.1.0 --target "$GITHUB_SHA" --latest --title 'FairTicketMac 1.1.0' --notes '支持免登录余票监控、动态查询接口和会话恢复。改进新车次席别识别、北京时间定时提交、配置变更确认与订单状态保护。修复打包应用读取资源时的启动崩溃。
+
+          适用于 macOS 26 及以上的 Apple Silicon Mac。打开 DMG 后将应用拖入「应用程序」。内置引擎，采用临时签名，未经 Apple 公证。
+
+          请通过铁路 12306 官方渠道核对订单并支付。' *.dmg *.sha256
