@@ -379,8 +379,12 @@ class AppConfig:
             raise AppError("ORDER_WAIT_ATTEMPTS 必须大于 0")
         if self.order_wait_interval_seconds <= 0:
             raise AppError("ORDER_WAIT_INTERVAL_SECONDS 必须大于 0")
-        _parse_schedule_time(self.start_at, allow_empty=True)
-        _parse_schedule_time(self.stop_at, allow_empty=True)
+        start = _parse_schedule_time(self.start_at, allow_empty=True)
+        stop = _parse_schedule_time(self.stop_at, allow_empty=True)
+        if start and start.date() > parsed_date:
+            raise AppError("开始时间不能晚于乘车日")
+        if start and stop and stop <= start:
+            raise AppError("停止时间必须晚于开始时间，跨日请填写完整日期")
         valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.log_level not in valid_levels:
             raise AppError(f"LOG_LEVEL 必须是 {sorted(valid_levels)} 之一")

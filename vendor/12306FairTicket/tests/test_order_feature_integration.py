@@ -74,7 +74,7 @@ def test_ticket_types_and_quiet_preference_reach_exactly_one_final_form(label, c
     candidate = {"seat_label": label, "seat_type": code, "stock": "有", "ticket": {
         "station_train_code": "D1", "train_no": "fixture-train", "query_date": cfg.train_date,
         "from_station": cfg.cart_items[0].from_station, "to_station": cfg.cart_items[0].to_station,
-        "secret_str": "fixture-secret", "left_ticket": "fixture-left",
+        "start_time": "08:00", "secret_str": "fixture-secret", "left_ticket": "fixture-left",
     }}
     assert runner._book_ticket(candidate, prepared)
     confirmations = [data for endpoint, data in session.posts if endpoint == "confirmSingleForQueue"]

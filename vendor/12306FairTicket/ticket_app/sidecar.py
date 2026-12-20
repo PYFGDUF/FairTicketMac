@@ -606,6 +606,8 @@ class Sidecar:
             self._fail(request_id, "请先停止任务再重新扫码", "BusyError")
             return
         try:
+            from .continuity import continuity
+            continuity(self._session).reset()
             self._session.cookies.clear()
         except Exception as exc:
             self._fail(request_id, str(exc), type(exc).__name__)
@@ -633,14 +635,19 @@ class Sidecar:
                 self._pipeline.configure_task(level, cfg.passenger_names, LOG_FILE)
             except RuntimeError as exc:
                 logging.warning("无法配置异步日志: %s", exc)
+            anonymous = None if getattr(cfg, "auto_submit", True) else requests.Session()
             runner = TicketRunner(
                 cfg,
                 event_sink=self._relay,
                 cancel_token=token,
-                session=self._session,
+                session=anonymous or self._session,
             )
             self._runner = runner
-            exit_code = int(runner.run())
+            try:
+                exit_code = int(runner.run())
+            finally:
+                if anonymous is not None:
+                    anonymous.close()
             exit_message = {
                 0: "任务已完成",
                 130: "任务已停止",

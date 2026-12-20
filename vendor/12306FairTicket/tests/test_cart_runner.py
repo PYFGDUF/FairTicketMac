@@ -45,7 +45,7 @@ class VirtualClock:
         self.elapsed = 0.0
 
     def now(self):
-        return datetime(2030, 1, 2, 7) + timedelta(seconds=self.elapsed)
+        return datetime.combine(date.today() + timedelta(days=1), datetime.min.time()) + timedelta(hours=7) + timedelta(seconds=self.elapsed)
 
     def sync(self, *_args):
         return True
@@ -71,7 +71,9 @@ class QuerySession:
         self.clock = clock
         self.calls = []
 
-    def get(self, url, *, params, timeout):
+    def get(self, url, *, params, timeout, allow_redirects=False):
+        if url.endswith("/init"):
+            return SimpleNamespace(status_code=200)
         pair = (params["leftTicketDTO.from_station"], params["leftTicketDTO.to_station"])
         self.calls.append((pair, url.rsplit("/", 1)[-1], self.clock.elapsed))
         outcome = self.responses(pair, len(self.calls)) if callable(self.responses) else self.responses[pair]

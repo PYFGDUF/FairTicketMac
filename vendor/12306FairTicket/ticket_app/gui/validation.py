@@ -144,6 +144,11 @@ def validate_gui_mapping(
         except ValueError:
             errors[key] = f"{label}应为 HH:MM:SS，或留空"
 
+    start = str(_field_value(values, "start_at") or "").strip()
+    stop = str(_field_value(values, "stop_at") or "").strip()
+    if start and stop and not {"start_at", "stop_at"}.intersection(errors) and stop <= start:
+        errors["stop_at"] = "停止时间必须晚于开始时间（同一天）"
+
     passengers = _string_list(_field_value(values, "passenger_names"))
     passenger_count = len(passengers)
     auto_submit = bool(_field_value(values, "auto_submit"))

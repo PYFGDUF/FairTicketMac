@@ -139,13 +139,15 @@ class TicketRunner:
         self.stations.load(self.cancel_token, self.event_sink)
         self._safe_checkpoint()
         self._resolve_query_routes()
-        self._phase("login", "正在检查登录状态")
-        self.client.ensure_login()
-        self.cancel_token.checkpoint()
-        self._last_login_check_monotonic = time.monotonic()
+        if self.cfg.auto_submit:
+            self._phase("login", "正在检查登录状态")
+            self.client.ensure_login()
+            self.cancel_token.checkpoint()
+            self._last_login_check_monotonic = time.monotonic()
         selected_passengers = self._select_passengers() if self.cfg.auto_submit else []
         self._prepared_passengers = self._prepare_passengers_by_seat_code(selected_passengers) if self.cfg.auto_submit else {}
         target_start = self._resolve_target_start()
+        self._submission_start = target_start
         self._wait_for_query_start(target_start)
         self._safe_checkpoint()
         prepared_passengers = self._prepared_passengers
@@ -207,6 +209,9 @@ class TicketRunner:
                     **self._candidate_context(candidate),
                 )
                 if not self.cfg.auto_submit:
+                    continue
+                # Never hold a warm-up result until the submission window.
+                if target_start and self.clock.now() < target_start:
                     continue
                 if self._book_ticket(candidate, prepared_passengers):
                     return 0
@@ -271,7 +276,7 @@ class TicketRunner:
         now = self.clock.now()
         initial_check = getattr(self, "_last_login_check_monotonic", None)
         verified_at = now - timedelta(seconds=max(0.0, time.monotonic() - initial_check)) if initial_check is not None else None
-        self._scheduled_login_done = verified_at is not None and verified_at >= login_at
+        self._scheduled_login_done = not self.cfg.auto_submit or (verified_at is not None and verified_at >= login_at)
         logging.info(
             "等待热身查询窗口: %s；目标开售时间: %s",
             query_start.strftime("%Y-%m-%d %H:%M:%S"),
@@ -346,6 +351,9 @@ class TicketRunner:
 
     def _perform_maintenance(self, action: str, *, automatic: bool = False) -> None:
         self._safe_checkpoint()
+        if not self.cfg.auto_submit and action != "sync_clock":
+            self.cancel_token.discard_action(action)
+            return
         self._maintenance_available(True, busy=True)
         self.cancel_token.discard_action(action)
         try:
@@ -496,6 +504,8 @@ class TicketRunner:
                 result = self.client.query_tickets_result(
                     from_code, to_code, before_request=lambda: self._pace_query_request(target_start))
                 self._safe_checkpoint()
+                if not result.success and result.error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
+                    raise AppError(f"余票查询受限（{result.error}），已停止，请稍后再试")
                 if not result.success:
                     route_tickets[pair] = None
                     message = f"{pair[0]} → {pair[1]} 查询失败，本轮跳过，下一轮重试"
@@ -561,7 +571,7 @@ class TicketRunner:
     def _candidate_for_seat(self, ticket: Dict[str, Any], seat_label: str) -> Optional[Dict[str, Any]]:
         spec = SEAT_SPECS[seat_label]
         stock = ticket["seats"].get(spec.stock_key, "--")
-        if not _stock_available(stock):
+        if not _stock_available(stock) or (stock.isdigit() and int(stock) < len(self.cfg.passenger_names)):
             return None
         if spec.stock_key in SHARED_BERTH_CODES:
             raw_codes = ticket.get("seat_types")
@@ -577,8 +587,23 @@ class TicketRunner:
                 return None
             if spec.submit_code not in matching:
                 return None
-        return {"ticket": ticket, "seat_label": seat_label,
-                "seat_type": _resolve_submit_seat_code(seat_label, ticket), "stock": stock}
+        code = _resolve_submit_seat_code(seat_label, ticket)
+        if not code:
+            return None
+        return {"ticket": ticket, "seat_label": seat_label, "seat_type": code, "stock": stock}
+
+    def _check_submission_window(self, ticket):
+        self._safe_checkpoint()
+        now = self.clock.now()
+        start = getattr(self, "_submission_start", None)
+        if start and now < start:
+            raise AppError("尚未到达提交时间，请核对校时结果")
+        try:
+            departure = datetime.strptime(f"{self.cfg.train_date} {ticket['start_time']}", "%Y-%m-%d %H:%M")
+        except (KeyError, ValueError):
+            raise AppError("无法核实发车时间，已停止提交") from None
+        if now >= departure:
+            raise AppError("列车已发车，已停止提交")
 
     def _book_ticket(self, candidate: Dict[str, Any], prepared_passengers: Dict[str, PreparedPassengerSet]) -> bool:
         if not self.safe_to_restart:
@@ -599,6 +624,7 @@ class TicketRunner:
             seat_label=candidate["seat_label"],
             **self._candidate_context(candidate),
         )
+        self._check_submission_window(ticket)
         ok, message = self.client.submit_order_request(ticket)
         _perf_log(self.cfg, "submitOrderRequest 耗时 %.1fms", _elapsed_ms(submit_start))
         if not ok:
@@ -651,7 +677,7 @@ class TicketRunner:
         left_ticket = queue_data.get("ticket") or ticket_info.get("leftTicketStr") or ticket.get("left_ticket", "")
         # This is the final cooperative cancellation boundary before the
         # irreversible order-confirmation request is sent.
-        self._safe_checkpoint()
+        self._check_submission_window(ticket)
         self._set_order_state("confirm_sent")
         try:
             return self._confirm_and_wait(candidate, passengers, ticket_info, left_ticket, token, preference_payload)

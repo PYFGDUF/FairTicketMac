@@ -1,0 +1,25 @@
+name: Mac checks
+on:
+  push:
+    branches: [main, improve/mac-ticket-flow]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: swift test
+      - run: FAIRTICKET_REPO="$PWD/vendor/12306FairTicket" FAIRTICKET_PYPI=https://pypi.org/simple bash script/build_engine.sh
+      - run: |
+          CONFIG=release bash script/build_and_run.sh --no-launch
+          test -d build/FairTicketMac.app/Contents/Resources/FairTicketMac_FairTicketUI.bundle
+          codesign --verify --deep build/FairTicketMac.app

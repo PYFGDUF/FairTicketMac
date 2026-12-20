@@ -13,7 +13,8 @@ from .input_parsing import split_multi_value_text
 
 
 TRAIN_CODE_PATTERN = re.compile(r"^(?:[A-Z][0-9]{1,5}|[0-9]{1,5})$")
-HIGH_SPEED_PREFIXES = ("G", "D", "C")
+# Offline family classification only. S services require actual seat information.
+HIGH_SPEED_PREFIXES = ("G", "D", "C", "X", "T", "K")
 
 
 def normalize_train_codes(value: Any) -> list[str]:

@@ -16,6 +16,12 @@ struct StationSuggestionsTests {
         #expect(StationSuggestions.matches(stations, query: " \n广州南\t") == ["广州南"])
     }
 
+    @Test("常用站字后缀不影响检索，真实站名优先")
+    func stationSuffix() {
+        #expect(StationSuggestions.matches(stations, query: " 广州南站 ") == ["广州南"])
+        #expect(StationSuggestions.matches(["甲", "甲站"], query: "甲站") == ["甲站"])
+    }
+
     @Test("精确匹配在截取十二项前排序")
     func exactMatchSurvivesLimit() {
         let names = (1...20).map { "测试\($0)站" } + ["站"]

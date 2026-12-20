@@ -1,3 +1,4 @@
+from datetime import datetime
 from ticket_app.cart import CartItem
 import logging
 from types import SimpleNamespace
@@ -59,8 +60,9 @@ def make_runner(client, *, seat=None, berth=None, attempts=2):
         berth_preference=berth or BerthPreference(),
         order_wait_attempts=attempts,
         order_wait_interval_seconds=0.001,
-        perf_log=False,
+        perf_log=False, train_date="2030-01-02",
     )
+    runner.clock = SimpleNamespace(now=lambda: datetime(2030, 1, 2, 7))
     runner.client = client
     runner.cancel_token = CancellationToken()
     runner.events = []
@@ -72,7 +74,7 @@ def candidate(label="二等座", code="O"):
     return {
         "ticket": {
             "station_train_code": "G1", "query_date": "2030-01-02",
-            "left_ticket": "left",
+            "start_time": "08:00", "left_ticket": "left",
         },
         "seat_label": label,
         "seat_type": code,
@@ -232,7 +234,7 @@ def test_run_stops_after_first_candidate_init_dc_format_error_without_trying_sec
     )
     runner.cancel_token = CancellationToken()
     runner.event_sink = None
-    runner.clock = SimpleNamespace(sync=lambda *_args: None)
+    runner.clock = SimpleNamespace(sync=lambda *_args: None, now=lambda: datetime(2026, 9, 9, 7))
     runner.stations = SimpleNamespace(load=lambda *_args: None, code=lambda name: name)
     runner.client = SimpleNamespace(ensure_login=lambda: None)
     runner._phase = lambda *_args, **_kwargs: None
@@ -294,7 +296,7 @@ def test_check_order_format_error_does_not_queue_or_try_a_second_candidate():
     )
     runner.cancel_token = CancellationToken()
     runner.event_sink = None
-    runner.clock = SimpleNamespace(sync=lambda *_args: None)
+    runner.clock = SimpleNamespace(sync=lambda *_args: None, now=lambda: datetime(2026, 9, 9, 7))
     runner.stations = SimpleNamespace(load=lambda *_args: None, code=lambda name: name)
     runner.client = client
     runner._phase = lambda *_args, **_kwargs: None

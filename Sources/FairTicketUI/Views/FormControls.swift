@@ -175,10 +175,12 @@ enum StationSuggestions {
     static func matches(_ stationNames: [String], query: String) -> [String] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
+        let key = query.hasSuffix("站") && query.count > 1 && !stationNames.contains(query)
+            ? String(query.dropLast()) : query
         return stationNames
-            .filter { $0.localizedCaseInsensitiveContains(query) }
+            .filter { $0.localizedCaseInsensitiveContains(key) }
             .sorted { left, right in
-                if (left == query) != (right == query) { return left == query }
+                if (left == key) != (right == key) { return left == key }
                 return left < right
             }
     }
@@ -494,7 +496,7 @@ struct ModeSelector: View {
 
             option(
                 title: "仅监控",
-                detail: "只查询不提交，可先观察",
+                detail: "免登录查票，不提交订单",
                 on: !autoSubmit
             ) { autoSubmit = false }
         }

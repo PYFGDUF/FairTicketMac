@@ -14,7 +14,7 @@ def _display_stock(value: str) -> str:
 
 
 def _stock_available(value: str) -> bool:
-    return value not in {"", "--", "无", "*", "0"}
+    return value == "有" or (isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value) is not None and int(value) > 0)
 
 
 def _is_terminal_order_failure(message: Any) -> bool:
@@ -33,10 +33,20 @@ def _is_terminal_order_failure(message: Any) -> bool:
     return False
 
 
-def _resolve_submit_seat_code(seat_label: str, ticket: Dict[str, Any]) -> str:
+def _resolve_submit_seat_code(seat_label: str, ticket: Dict[str, Any]) -> str | None:
     if seat_label != "无座":
         return SEAT_SPECS[seat_label].submit_code
     train_code = ticket["station_train_code"].upper()
+    # Column 35 lists the actual seat codes for this train and interval.
+    # Repeated letters (e.g. MOO) are common. A prefix alone cannot decide
+    # between old and new T/K services, or between suburban train variants.
+    if "seat_types" in ticket:
+        raw = ticket["seat_types"]
+        codes = set(raw) & {"O", "1"} if isinstance(raw, str) else set()
+        if len(codes) == 1:
+            return codes.pop()
+        if codes or train_code.startswith(("X", "T", "K", "S")):
+            return None
     return "O" if train_code.startswith(HIGH_SPEED_PREFIXES) else "1"
 
 

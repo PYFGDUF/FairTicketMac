@@ -25,8 +25,8 @@ def config_values(*, seats=("二等座",), **updates):
 
 @pytest.mark.parametrize(("raw", "expected"), [
     ("g1，d2、C3", "high_speed"),
-    ("K123;Z99；T8\n1461", "conventional"),
-    ("G9\tK20", "all"),
+    ("K123;Z99；T8\n1461", "all"),
+    ("G9\tK20", "high_speed"),
     (["1461"], "conventional"),
     ([], None), (";，\n\t", None), ("G", None),
     ("G1,not-a-train", None), (["G1；K2"], None),

@@ -66,14 +66,14 @@ struct LiveRunView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: Theme.Space.xs) {
-                    Text("余票已捕获")
+                    Text("发现余票")
                         .font(Theme.ui(13, .semibold))
                         .foregroundStyle(scheme == .dark ? Color(hex: 0x1A0E02) : Color.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Theme.brand, in: Capsule())
                     if let seat = model.candidateSeat {
-                        Text("\(seat) · \(StockToken.summary(model.candidateStock)) · 命中即停")
+                        Text("\(seat) · \(StockToken.summary(model.candidateStock)) · \(model.bool("auto_submit") ? "等待提交条件" : "仅监控")")
                             .font(Theme.data(13))
                             .foregroundStyle(Theme.textSecondary(scheme))
                             .lineLimit(1)
@@ -144,7 +144,7 @@ struct LiveRunView: View {
             // or nothing at all, and a unit would be an invented number.
             parts.append(
                 StockToken.isCountable(model.candidateStock)
-                    ? "\(seat) \(StockToken.short(model.candidateStock))可提交"
+                    ? "\(seat) \(StockToken.short(model.candidateStock))"
                     : "\(seat) \(StockToken.summary(model.candidateStock))"
             )
         }

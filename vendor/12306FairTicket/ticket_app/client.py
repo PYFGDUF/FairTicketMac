@@ -11,6 +11,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import requests
 
+from .continuity import continuity, credentials
+from .read_retry import read, wait_hint, backoff
+
 from .configuration import AppConfig, AppError, BASE_URL, PreparedPassengerSet, ResponseFormatError
 from .configuration import _elapsed_ms, _perf_log
 from .helpers import (
@@ -74,7 +77,15 @@ class RailwayClient:
                 "Accept": "application/json, text/javascript, */*; q=0.01",
             }
         )
-        self.load_cookies()
+        self.public_query = not getattr(cfg, "auto_submit", True)
+        if not self.public_query:
+            self.load_cookies()
+        self._query_endpoint = None
+        self._query_page_ready = False
+        self._query_page_attempt = float("-inf")
+        self.retry_after = 0
+        self.background_task = False
+        self.bound_check = False
         #: Set by a frontend to ask for a fresh QR code without restarting the task.
         self._qr_refresh = threading.Event()
 
@@ -102,40 +113,130 @@ class RailwayClient:
             jar.set_cookie(cookie)
         jar.save(ignore_discard=True, ignore_expires=True)
 
-    def check_session(self) -> bool:
-        """Distinguish a confirmed expiry from a failed/ambiguous check."""
+    def _observe_response(self, response, stage):
+        info = self.verification_details
+        info["stage"] = stage
+        status = getattr(response, "status_code", None)
+        info["http_status"] = status if type(status) is int else None
+        # Requests already applied deletions. Never restore the old jar over them.
+        headers = getattr(response, "headers", {})
+        if isinstance(headers, Mapping) and any(k.lower() == "set-cookie" for k in headers):
+            self._cookie_directive = True
 
-        self.cancel_token.checkpoint()
-        try:
+    def _check_user(self, after_exchange, idle):
+        def send():
+            self.verification_details.update(stage="checkUser", http_status=None)
             response = self.session.post(
                 f"{BASE_URL}/otn/login/checkUser",
-                data={"_json_att": ""},
-                timeout=self.cfg.request_timeout_seconds,
+                data={"_json_att": ""}, headers={"Cache-Control": "no-cache"},
+                timeout=self.cfg.request_timeout_seconds, allow_redirects=False,
             )
+            self._observe_response(response, "checkUser")
+            return response
+
+        for delay in ((0, 1, 2) if after_exchange else (0,)):
+            if delay:
+                self.cancel_token.wait(delay)
+            response = read(self, send, attempts=1 if idle else 6 if self.background_task else 3)
             self.cancel_token.checkpoint()
             status = getattr(response, "status_code", 200)
             if isinstance(status, int) and not 200 <= status < 300:
                 raise ValueError("HTTP error")
             payload = response.json()
-            if not isinstance(payload, dict) or payload.get("status", True) is not True:
+            if (not isinstance(payload, dict) or payload.get("status", True) is not True
+                    or payload.get("httpstatus", 200) != 200):
                 raise ValueError("invalid status")
             data = payload.get("data")
             if not isinstance(data, dict) or not isinstance(data.get("flag"), bool):
                 raise ValueError("missing boolean flag")
             valid = data["flag"]
-        except RunCancelled:
-            raise
-        except Exception as exc:
+            if valid:
+                return True
+        return False
+
+    def _recovery_post(self, stage, path, data):
+        self.cancel_token.checkpoint()
+        self.verification_details.update(stage=stage, http_status=None)
+        response = self._login_post(path, data)
+        self._observe_response(response, stage)
+        self.cancel_token.checkpoint()
+        payload = self._login_payload(response)
+        code = str(payload.get("result_code"))
+        if payload.get("status", True) is not True or payload.get("httpstatus", 200) != 200:
+            raise ValueError("inconsistent status")
+        if code in {"1", "91"}:
+            return None
+        if code != "0":
+            raise ValueError("unknown authentication result")
+        return payload
+
+    def _recover_session(self, state, idle):
+        self.verification_details["recovery"] = "uncertain"
+        app = {"appid": "otn"}
+        if not self._recovery_post("uamtk-static", "/passport/web/auth/uamtk-static", app):
+            return False
+        if not credentials(self.session.cookies)[1]:
+            return False
+        state.begin_exchange()
+        grant = self._recovery_post("uamtk", "/passport/web/auth/uamtk", app)
+        if not grant:
+            return False
+        token = grant.get("newapptk") or grant.get("apptk")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("invalid app token")
+        if not self._recovery_post("uamauthclient", "/otn/uamauthclient", {"tk": token}):
+            return False
+        return self._check_user(True, idle)
+
+    def check_session(self, *, after_exchange=False, idle=False) -> bool:
+        self.cancel_token.checkpoint()
+        state = continuity(self.session)
+        jar = getattr(self.session, "cookies", None)
+        before = jar.copy() if isinstance(jar, requests.cookies.RequestsCookieJar) else None
+        original = credentials(before)
+        self._cookie_directive = False
+        self.session_changed = False
+        self.verification_details = info = dict(stage="checkUser", recovery="none",
+                                              ticket_cookie=bool(original[0]), sso_cookie=bool(original[1]))
+        try:
+            valid = self._check_user(after_exchange, idle)
+            if state.pending and not after_exchange:
+                info["recovery"] = "rechecked" if valid else "expired"
+            elif (not valid and not after_exchange and state.verified and original[1]
+                  and credentials(jar)[1]):
+                if self.bound_check:
+                    info["recovery"] = "deferred"
+                    raise ValueError("session recovery deferred")
+                valid = self._recover_session(state, idle)
+                info["recovery"] = "recovered" if valid else "expired"
             self.cancel_token.checkpoint()
-            if "response" in locals():
-                self._log_response_diagnostics(response, "checkUser")
+        except Exception as exc:
+            info["credentials_changed"] = original != credentials(jar)
+            # An unrelated Set-Cookie on a 503 must not evict a verified vault.
+            # A removed or replaced cookie must never be resurrected on retry.
+            if self._cookie_directive and before is not None:
+                current = {(c.domain, c.path, c.name): (c.value, c.expires) for c in jar}
+                self._cookie_directive = any(
+                    current.get((c.domain, c.path, c.name)) != (c.value, c.expires) for c in before
+                )
+            if self._cookie_directive and not state.pending:
+                state.invalidate()
+            elif before is not None and not state.pending:
+                jar.clear()
+                jar.update(before)
+            if isinstance(exc, RunCancelled):
+                raise
+            self.cancel_token.checkpoint()
             logging.warning("登录状态检查失败（%s），未判定会话失效", type(exc).__name__)
             emit_event(self.event_sink, "session_checked", "检查失败，无法确认登录状态；请稍后重试",
-                       state="failed", checked_at=time.time())
+                       state="failed", checked_at=time.time(), **info)
             raise AppError("检查登录状态失败，无法确认会话是否有效；请稍后重试") from None
+        info["credentials_changed"] = original != credentials(jar)
+        self.session_changed = valid and (state.pending or info["credentials_changed"])
+        state.verified, state.pending = valid, False
         emit_event(self.event_sink, "session_checked",
                    "检查时已登录" if valid else "未登录或登录已失效",
-                   state="valid" if valid else "expired", checked_at=time.time())
+                   state="valid" if valid else "expired", checked_at=time.time(), **info)
         return valid
 
     def ensure_login(self, *, check_first: bool = True) -> bool:
@@ -154,6 +255,7 @@ class RailwayClient:
             )
             return False
         logging.info("需要扫码登录 12306")
+        continuity(self.session).reset()
         self._prefetch_login_cookies()
 
         # 二维码过期只是换一张码，不再让整个任务失败：校时、站点缓存和已经等待的
@@ -239,7 +341,7 @@ class RailwayClient:
                 self._emit_code_expired(uuid)
                 return False
             else:
-                logging.warning("二维码状态异常: %s %s", code, message)
+                logging.warning("二维码状态异常，等待下一次核验")
             if self._wait_for_next_poll():
                 logging.info("收到刷新二维码请求，正在生成新的二维码")
                 self._emit_code_expired(uuid, "已按请求刷新二维码")
@@ -280,7 +382,6 @@ class RailwayClient:
         for url in (
             f"{BASE_URL}/otn/login/conf",
             f"{BASE_URL}/otn/index12306/getLoginBanner",
-            f"{BASE_URL}/passport/web/auth/uamtk-static",
         ):
             self.cancel_token.checkpoint()
             try:
@@ -289,15 +390,38 @@ class RailwayClient:
                 pass
             self.cancel_token.checkpoint()
 
-    def _create_qr_code(self) -> Tuple[bytes, str]:
-        response = self.session.post(
-            f"{BASE_URL}/passport/web/create-qr64",
-            data={"appid": "otn"},
-            timeout=self.cfg.request_timeout_seconds,
+        # The official login popup uses a form POST here. A GET can lead to
+        # an HTML error page. This optional preflight never proves login.
+        try:
+            self._login_payload(self._login_post("/passport/web/auth/uamtk-static", {"appid": "otn"}))
+        except (requests.RequestException, AppError):
+            logging.info("登录预检查不可用，继续等待官方扫码核验")
+        self.cancel_token.checkpoint()
+
+    def _login_post(self, path, data):
+        return self.session.post(
+            BASE_URL + path, data=data, headers={"X-Requested-With": "XMLHttpRequest"},
+            timeout=self.cfg.request_timeout_seconds, allow_redirects=False,
         )
-        payload = response.json()
+
+    @staticmethod
+    def _login_payload(response):
+        status = getattr(response, "status_code", 200)
+        if isinstance(status, int) and not 200 <= status < 300:
+            raise AppError(f"登录接口 HTTP {status}，请稍后核验登录状态")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise AppError("登录接口未返回 JSON，请稍后核验登录状态") from None
+        if not isinstance(payload, dict):
+            raise AppError("登录接口响应格式异常，请稍后核验登录状态")
+        return payload
+
+    def _create_qr_code(self) -> Tuple[bytes, str]:
+        response = self._login_post("/passport/web/create-qr64", {"appid": "otn"})
+        payload = self._login_payload(response)
         if str(payload.get("result_code")) != "0":
-            raise AppError(f"获取二维码失败: {payload.get('result_message') or payload}")
+            raise AppError("获取二维码失败，请稍后重试")
         image = payload.get("image")
         uuid = payload.get("uuid")
         if not image or not uuid:
@@ -309,42 +433,64 @@ class RailwayClient:
         return image_bytes, str(uuid)
 
     def _check_qr_status(self, uuid: str) -> Tuple[str, str]:
-        response = self.session.post(
-            f"{BASE_URL}/passport/web/checkqr",
-            data={"uuid": uuid, "appid": "otn"},
-            timeout=self.cfg.request_timeout_seconds,
-        )
-        payload = response.json()
+        response = read(self, lambda: self._login_post("/passport/web/checkqr", {"uuid": uuid, "appid": "otn"}), phase="waiting_login")
+        if getattr(response, "status_code", 200) in (401, 403, 429):
+            raise AppError("扫码状态查询受限，请稍后再试")
+        payload = self._login_payload(response)
         return str(payload.get("result_code", "")), str(payload.get("result_message", ""))
 
     def _complete_login(self) -> Tuple[bool, str]:
         self.cancel_token.checkpoint()
-        response = self.session.post(
-            f"{BASE_URL}/passport/web/auth/uamtk",
-            data={"appid": "otn"},
-            timeout=self.cfg.request_timeout_seconds,
-        )
-        payload = response.json()
+        response = self._login_post("/passport/web/auth/uamtk", {"appid": "otn"})
+        payload = self._login_payload(response)
         if str(payload.get("result_code")) != "0":
-            return False, str(payload.get("result_message") or payload)
-        token = payload.get("newapptk")
-        if not token:
-            return False, "未获取到 newapptk"
+            return False, "官方认证未通过，请重新核验登录状态"
+        token = payload.get("newapptk") or payload.get("apptk")
+        if not isinstance(token, str) or not token.strip():
+            return False, "官方认证未返回有效令牌"
         self.cancel_token.checkpoint()
-        response = self.session.post(
-            f"{BASE_URL}/otn/uamauthclient",
-            data={"tk": token},
-            timeout=self.cfg.request_timeout_seconds,
-        )
-        payload = response.json()
+        response = self._login_post("/otn/uamauthclient", {"tk": token})
+        payload = self._login_payload(response)
         if str(payload.get("result_code")) == "0":
+            # The token exchange may succeed before the account session becomes
+            # usable. Confirm the session before publishing a successful scan.
+            if not self.check_session(after_exchange=True):
+                return False, "认证令牌已交换，但账号会话尚未建立，请在官方渠道检查后重新扫码"
             return True, str(payload.get("username") or "Success")
-        return False, str(payload.get("result_message") or payload)
+        return False, "官方认证未通过，请重新核验登录状态"
+
+    def _prepare_query_page(self) -> None:
+        """Load the left-ticket page so the session carries the cookies 12306 requires."""
+        if self._query_page_ready:
+            return
+        current = time.monotonic()
+        if current - self._query_page_attempt < 60.0:
+            return
+        self._query_page_attempt = current
+        try:
+            self.cancel_token.checkpoint()
+            response = self.session.get(
+                f"{BASE_URL}/otn/leftTicket/init",
+                params={"linktypeid": "dc"},
+                timeout=self.cfg.request_timeout_seconds,
+            )
+            status = getattr(response, "status_code", 200)
+            if isinstance(status, int) and not 200 <= status < 300:
+                raise ValueError(f"HTTP {status}")
+            self._query_page_ready = True
+
+        except RunCancelled:
+            raise
+        except Exception as exc:
+            # A warm session from an earlier login can still query successfully.
+            logging.debug("余票查询页面预热失败: %s", type(exc).__name__)
 
     def query_tickets_result(
         self, from_code: str, to_code: str,
         before_request: Optional[Callable[[], None]] = None,
     ) -> TicketQueryResult:
+        if self.public_query:
+            self._prepare_query_page()
         params = {
             "leftTicketDTO.train_date": self.cfg.train_date,
             "leftTicketDTO.from_station": from_code,
@@ -352,7 +498,17 @@ class RailwayClient:
             "purpose_codes": self.cfg.purpose_codes,
         }
         last_error = ""
-        for endpoint in ("query", "queryA", "queryZ"):
+        endpoints = ["query", "queryA", "queryZ"]
+        if self.public_query:
+            endpoints = ["queryZ", "queryO", "query"]
+            if self._query_endpoint:
+                endpoints.insert(0, self._query_endpoint)
+        tried = set()
+        while endpoints and len(tried) < 3:
+            endpoint = endpoints.pop(0)
+            if endpoint in tried:
+                continue
+            tried.add(endpoint)
             self.cancel_token.checkpoint()
             try:
                 if before_request is not None:
@@ -363,13 +519,36 @@ class RailwayClient:
                     f"{BASE_URL}/otn/leftTicket/{endpoint}",
                     params=params,
                     timeout=self.cfg.request_timeout_seconds,
+                    **({"allow_redirects": False} if self.public_query else {}),
                 )
                 self.cancel_token.checkpoint()
                 request_ms = _elapsed_ms(request_start)
                 status = getattr(response, "status_code", 200)
-                if isinstance(status, int) and not 200 <= status < 300:
+                if status in (401, 403, 429):
+                    if status == 429:
+                        self.retry_after = wait_hint(response)
+                    return TicketQueryResult(False, [], f"HTTP {status}")
+                if status in (502, 503, 504):
+                    if before_request is None and len(tried) < 3 and endpoints:
+                        self.cancel_token.wait(backoff(len(tried) - 1))
+                    last_error = f"HTTP {status}"
+                    continue
+                if isinstance(status, int) and not 200 <= status < 300 and not (
+                    self.public_query and status == 302
+                ):
                     raise ValueError(f"HTTP {status}")
                 payload = response.json()
+                if self.public_query and isinstance(payload, dict) and (
+                    status == 302 or payload.get("status") is not True
+                ):
+                    # Only accept a query name. Never forward cookies or accept
+                    # replacement parameters from a Location header or a URL.
+                    target = payload.get("c_url")
+                    match = re.fullmatch(r"(?:(?:/?otn/|/)?leftTicket/)?(query[A-Z]?)", target) if isinstance(target, str) else None
+                    if match and match[1] not in tried:
+                        endpoints.insert(0, match[1])
+                    last_error = "未取得有效的余票查询结果"
+                    continue
                 if not isinstance(payload, dict) or payload.get("status") is not True:
                     last_error = "服务端未确认查询成功"
                     continue
@@ -382,6 +561,8 @@ class RailwayClient:
                     raise ValueError("余票响应格式错误")
                 parse_start = time.perf_counter()
                 tickets = self._parse_tickets(results, station_map)
+                if self.public_query:
+                    self._query_endpoint = endpoint
                 for ticket in tickets:
                     # Query column 13 is the train's originating date, not
                     # necessarily the boarding date at an intermediate stop.
@@ -401,6 +582,11 @@ class RailwayClient:
                 # Exception bodies can include an upstream response or URL.
                 # Keep diagnostics useful without copying ticket credentials.
                 last_error = type(exc).__name__
+                if isinstance(exc, requests.exceptions.SSLError):
+                    break
+                if (before_request is None and isinstance(exc, (requests.Timeout, requests.ConnectionError))
+                        and len(tried) < 3 and endpoints):
+                    self.cancel_token.wait(backoff(len(tried) - 1))
                 logging.debug("余票查询接口 %s 失败: %s", endpoint, last_error)
         if last_error:
             logging.warning("余票查询失败: %s", last_error)
@@ -443,7 +629,7 @@ class RailwayClient:
                     "start_time": item(8),
                     "arrive_time": item(9),
                     "duration": item(10),
-                    "can_buy": item(11) == "Y" or item(1) == "预订",
+                    "can_buy": item(11) == "Y",
                     "start_train_date": train_date,
                     "from_station": station_map.get(item(6), item(6)),
                     "to_station": station_map.get(item(7), item(7)),

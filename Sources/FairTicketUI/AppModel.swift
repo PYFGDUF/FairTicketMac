@@ -108,6 +108,8 @@ public final class AppModel: ObservableObject {
     /// shows what the draft would attempt, and that is the last chance to catch a
     /// wrong date or a missing passenger.
     @Published private(set) var pendingStart: StartSummary?
+    private var reviewedSettings: [String: JSONValue]?
+    private var checkingStart = false
     @Published private(set) var startBlockedMessage: String?
 
     @Published private(set) var logEntries: [LogEntry] = []
@@ -140,7 +142,7 @@ public final class AppModel: ObservableObject {
     private var seededDraft = false
     /// True when the last validation request did not complete, so `fieldErrors` is a
     /// verdict about some earlier draft.  See `requestStart()`.
-    private var validationIsStale = false
+
     @Published private(set) var lastRunDuration: TimeInterval?
 
     /// True when this model was filled from the captured capabilities snapshot
@@ -314,6 +316,12 @@ public final class AppModel: ObservableObject {
             serverClockReady = clockOffsetSeconds != nil
 
         case .query:
+            latestCandidate = nil
+            candidateTrain = nil
+            candidateSeat = nil
+            candidateStock = nil
+            candidateDepartureTime = nil
+            phaseMessage = event.message
             if let attempt = event.queryAttempt { queryCount = attempt }
             if let limit = event.queryMaxRetries { queryRoundLimit = limit }
             if let interval = event.queryIntervalSeconds { currentQueryInterval = interval }
@@ -355,6 +363,9 @@ public final class AppModel: ObservableObject {
             attemptLine = event.message
 
         case .queryEmpty, .queryFailed, .queryRouteMismatch, .sessionChecked:
+            if (event.kind == .queryEmpty || event.kind == .queryFailed) && latestCandidate == nil {
+                phaseMessage = event.message
+            }
             // Real per-round outcomes that arrive on no other channel: without this the
             // run's log would show the queries that found something and nothing else.
             // `query_failed` carries no reason — the engine writes that to the log
@@ -527,12 +538,10 @@ public final class AppModel: ObservableObject {
         defer { isValidating = false }
         do {
             let result = try await client.validate(settings)
-            validationIsStale = false
             applyValidation(result.errors, byRequest: byRequest)
         } catch {
             // The verdict from the last *completed* check is all that is left, and it is
             // not a verdict about the draft as it now stands.
-            validationIsStale = true
             appendSystemLog("配置检查失败：\(error.localizedDescription)", level: .warning)
         }
         // Shown next to the train fields and reused verbatim by the start
@@ -581,20 +590,36 @@ public final class AppModel: ObservableObject {
     /// opening a dialog; doing the same here keeps a single entry point, so the
     /// toolbar, the menu bar command and ⌘↩ cannot start a task by different rules.
     func requestStart() async {
-        guard engineState.isReady, !isRunning else { return }
-        await validate(byRequest: true)
-        // A check that never completed is not a verdict on the draft as it now stands.
-        // The fields may already be fixed, and `start` re-validates and refuses with the
-        // engine's own words — so blocking here is how a good draft gets pinned to an
-        // error about a check that did not run.
-        guard fieldErrors.isEmpty || validationIsStale else {
+        guard engineState.isReady, !isRunning, !checkingStart, pendingStart == nil else { return }
+        checkingStart = true
+        defer { checkingStart = false }
+        validationTask?.cancel()
+        let draft = settings
+        do {
+            let result = try await client.validate(draft)
+            guard draft == settings else {
+                startBlockedMessage = "检查期间配置已变化，请重新检查。"
+                return
+            }
+            applyValidation(result.errors, byRequest: true)
+            if result.errors.isEmpty {
+                let reviewed = try await client.preview(draft)
+                guard settings == draft, !reviewed.cartRows.isEmpty else {
+                    startBlockedMessage = "配置已变化或备选预览为空，请重新检查。"
+                    return
+                }
+                preview = reviewed
+                reviewedSettings = draft
+                pendingStart = makeStartSummary()
+                return
+            }
             let count = fieldErrors.count
             let first = firstFieldErrorMessage()
             startBlockedMessage = "请先修改标红的 \(count) 项参数。"
                 + (first.map { "\n\n\($0)" } ?? "")
-            return
+        } catch {
+            startBlockedMessage = "未能完成检查和预览，请检查引擎连接后重试。"
         }
-        pendingStart = makeStartSummary()
     }
 
     /// Preview only: build the pre-start briefing without an engine to validate against.
@@ -622,11 +647,18 @@ public final class AppModel: ObservableObject {
 
     /// Proceed from the confirmation dialog.
     func confirmStart() async {
-        pendingStart = nil
-        await startTask()
+        guard pendingStart != nil else { return }
+        let reviewed = reviewedSettings
+        cancelStart()
+        guard let reviewed, reviewed == settings else {
+            startBlockedMessage = "配置已变化，请重新检查并确认。"
+            return
+        }
+        await startTask(reviewed)
     }
 
     func cancelStart() {
+        reviewedSettings = nil
         pendingStart = nil
     }
 
@@ -736,12 +768,12 @@ public final class AppModel: ObservableObject {
         return parts.isEmpty ? "无启用的偏好" : parts.joined(separator: "；")
     }
 
-    func startTask() async {
+    private func startTask(_ reviewed: [String: JSONValue]) async {
         guard engineState.isReady, !isRunning else { return }
         resetRunState()
 
         do {
-            let result = try await client.startTask(settings)
+            let result = try await client.startTask(reviewed)
             if !result.started {
                 // A rejected start is a request by definition: show every problem.
                 applyValidation(result.errors, byRequest: true)

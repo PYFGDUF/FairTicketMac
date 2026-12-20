@@ -95,7 +95,7 @@ def booking_runner():
     runner = object.__new__(TicketRunner)
     runner.cfg = SimpleNamespace(
         seat_relation_preference=SeatRelationPreference(), berth_preference=BerthPreference(),
-        order_wait_attempts=1, order_wait_interval_seconds=0.01, perf_log=False, stop_at="",
+        order_wait_attempts=1, order_wait_interval_seconds=0.01, perf_log=False, stop_at="", train_date="2030-01-02",
     )
     runner.clock = Clock()
     runner.cancel_token = VirtualToken(runner.clock)
@@ -107,7 +107,7 @@ def booking_runner():
 
 def book(runner):
     return runner._book_ticket({
-        "ticket": {"station_train_code": "G1", "query_date": "2030-01-02", "left_ticket": "mock-left"},
+        "ticket": {"station_train_code": "G1", "query_date": "2030-01-02", "start_time": "13:00", "left_ticket": "mock-left"},
         "seat_label": "二等座", "seat_type": "O", "found_perf": None,
     }, {"O": PreparedPassengerSet([{}], "mock-passenger", "mock-old")})
 
