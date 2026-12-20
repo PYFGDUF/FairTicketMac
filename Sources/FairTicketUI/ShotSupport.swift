@@ -270,7 +270,7 @@ public func renderProbe(out: String, width: Double = 400, height: Double = 200) 
 private func outcomeEvent(_ raw: String) -> RuntimeEvent {
     switch raw {
     case "success":
-        return RuntimeEvent.terminated(exitCode: 0)
+        return RuntimeEvent(rawKind: "exit", data: ["exit_code": .number(0)])
     case "safestop":
         return RuntimeEvent(
             rawKind: "exit",
@@ -278,9 +278,9 @@ private func outcomeEvent(_ raw: String) -> RuntimeEvent {
             data: ["exit_code": .number(1), "safe_stop": .bool(true)]
         )
     case "stopped":
-        return RuntimeEvent.terminated(exitCode: 130)
+        return RuntimeEvent(rawKind: "exit", data: ["exit_code": .number(130)])
     default:
-        return RuntimeEvent.terminated(exitCode: 2)
+        return RuntimeEvent(rawKind: "exit", data: ["exit_code": .number(2)])
     }
 }
 
